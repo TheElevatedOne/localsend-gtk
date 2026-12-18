@@ -2,7 +2,7 @@
 
 pkgname=localsend-gtk-git
 _pkgname=localsend-gtk
-pkgver=PLACEHOLDER
+pkgver=r2269.gf33995c
 pkgrel=1
 pkgdesc='Share files to nearby devices, GTK 4 rewrite of the LocalSend desktop app (git version)'
 arch=('x86_64' 'aarch64')

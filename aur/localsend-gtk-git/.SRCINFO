@@ -1,0 +1,24 @@
+pkgbase = localsend-gtk-git
+	pkgdesc = Share files to nearby devices, GTK 4 rewrite of the LocalSend desktop app (git version)
+	pkgver = r2269.gf33995c
+	pkgrel = 1
+	url = https://github.com/TheElevatedOne/localsend-gtk
+	arch = x86_64
+	arch = aarch64
+	license = Apache-2.0
+	makedepends = cargo
+	makedepends = git
+	depends = gcc-libs
+	depends = glib2
+	depends = glibc
+	depends = graphene
+	depends = gtk4
+	depends = hicolor-icon-theme
+	provides = localsend-gtk
+	provides = localsend
+	conflicts = localsend-gtk
+	conflicts = localsend
+	source = localsend-gtk::git+https://github.com/TheElevatedOne/localsend-gtk.git
+	sha256sums = SKIP
+
+pkgname = localsend-gtk-git
