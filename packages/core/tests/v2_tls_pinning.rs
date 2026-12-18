@@ -134,7 +134,6 @@ async fn start_tls_server_with_web(identity: &Identity, web: WebConfig) -> TestS
             device_type: None,
             token: identity.fingerprint.clone(),
         },
-        None,
         Some(ServerConfigV2 {
             pin: None,
             verify_checksums: true,

@@ -1,83 +1,47 @@
 # AGENTS.md
 
-LocalSend disallows AI generated contributions unless:
-
-- they are bug fixes or
-- very small or
-- you prove your expertise in your field
+This is LocalSend GTK (`TheElevatedOne/localsend-gtk`), a fork of `localsend/localsend` (remote `upstream`) whose
+Flutter app is replaced by a GTK 4 app. Upstream disallows AI generated contributions: never open pull requests or
+push there. Upstream changes to `packages/core`, `cli/` and `server/` are merged in with `git merge upstream/main`
+(delete the Flutter files the merge brings back, then adapt `gtk/` to core API changes).
 
 This file provides guidance to LLMs when working with code in this repository.
 
 ## Repository layout
 
-This is a multi-language monorepo: a Flutter app on top of a Rust protocol implementation.
+This is a Rust monorepo: a GTK 4 desktop app and a CLI on top of a Rust protocol implementation.
 
-| Path                           | What it is                                                                                                                                                  |
-|--------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `app/`                         | The Flutter app (`localsend_app`). UI, providers, persistence, platform channels.                                                                           |
-| `packages/localsend_isolates/` | Dart isolate layer + `flutter_rust_bridge` (FRB) bindings. Owns `rust/` (the Flutter plugin crate `rust_lib_localsend_app`) and `rust_builder/` (cargokit). |
-| `packages/core/`               | Rust crate `localsend`: protocol, HTTP server/client, crypto, WebRTC. No Flutter dependency.                                                                |
-| `packages/typed_isolates/`     | Small standalone package wrapping Dart `Isolate` with typed send/receive channels.                                                                          |
-| `server/`                      | Axum WebSocket signaling server for WebRTC (`/v1/ws`). Deployed separately, see `server/Dockerfile`.                                                        |
-| `cli/`                         | Rust CLI crate (`localsend-cli`): interactive terminal client on top of `packages/core` (v2 HTTP + multicast).                                              |
-| `support/scripts/`             | Release/packaging scripts (per-platform builds, MSIX, Inno Setup, FOSS stripping).                                                                          |
+| Path               | What it is                                                                                                   |
+|--------------------|--------------------------------------------------------------------------------------------------------------|
+| `gtk/`             | The Linux desktop app (`localsend-gtk`, binary `localsend`, app ID `org.localsend.localsend_app`, window class `localsend`). GTK 4 via gtk4-rs, no libadwaita. |
+| `packages/core/`   | Rust crate `localsend`: protocol, HTTP server/client, crypto, discovery, WebRTC. No UI dependency.           |
+| `server/`          | Axum WebSocket signaling server for WebRTC (`/v1/ws`). Deployed separately, see `server/Dockerfile`.         |
+| `cli/`             | Rust CLI crate (`localsend-cli`): interactive terminal client on top of `packages/core` (v2 HTTP + multicast). |
+| `support/scripts/` | `release.sh` (version bump) and the macOS CLI build.                                                         |
 
-The four Rust crates (`packages/core`, `packages/localsend_isolates/rust`, `server`, `cli`) form a single Cargo workspace rooted at the repository root: one shared `Cargo.lock` and `target/`, and `[profile.*]` settings live only in the root `Cargo.toml` (member profiles would be ignored). Cargokit still builds the plugin crate into its own target dir during Flutter builds.
+The four crates form a single Cargo workspace rooted at the repository root: one shared `Cargo.lock` and `target/`, and `[profile.*]` settings live only in the root `Cargo.toml` (member profiles would be ignored).
 
-The three Dart packages (`app`, `packages/localsend_isolates`, `packages/typed_isolates`) form a pub workspace rooted at the repository root: one shared `pubspec.lock` and `.dart_tool/`, resolved by running `pub get` from any member. `rust_builder` and the vendored `cargokit/build_tool` are deliberately not members and still resolve standalone.
+Dependency direction: `gtk` → `localsend` core, `cli` → `localsend` core.
 
-Dependency direction: `app` → `localsend_isolates` → (`typed_isolates`, `rust_lib_localsend_app` → `localsend` core).
-The app depends on **only** `localsend_isolates` — not on `flutter_rust_bridge`, `typed_isolates`, or the plugin crate directly.
-
-## Flutter version
-
-Pinned to the version in `.fvmrc` (also mirrored in `.github/workflows/ci.yml` and `app/pubspec.yaml`, plus the `support/submodules/flutter` git submodule). Use **`fvm flutter` / `fvm dart`** instead of the system-wide toolchain.
-Bumping the version means updating all four places — see the "Bump Flutter" section of `CONTRIBUTING.md`.
-
-## Platform detection
-
-Use `Theme.of(context).platform` for platform-specific styling in Material widgets, and `defaultTargetPlatform` for platform behavior in lower layers. Use `dart:io.Platform` for OS-specific native APIs: with the `FLUTTER_TEST` environment variable and assertions enabled, `defaultTargetPlatform` is set to Android regardless of the actual OS (unless `debugDefaultTargetPlatformOverride` is set).
+The Flutter app (Android, iOS, macOS, Windows, the old Linux build) was removed; it lives on upstream.
 
 ## Commands
 
-Run from `app/` unless stated otherwise.
+Run from the repository root.
 
 ```bash
-fvm flutter pub get
-fvm dart run build_runner build  # dart_mappable, freezed, flutter_gen, mockito
-fvm dart run slang               # i18n codegen (slang_build_runner is disabled in build.yaml)
-fvm flutter run
+cargo run --package localsend-gtk                      # the desktop app
+cargo clippy --package localsend-gtk --all-targets
+cargo test --package localsend-gtk
+cargo run --package localsend-gtk -- --self-test       # builds every page offscreen; exit 77 without a display
+cargo run --package localsend-gtk -- --screenshot send /tmp/send.png   # a page with sample data, no network
+cargo test --features full                             # in packages/core — see "Core crate features" below
+cargo clippy --features full                           # in packages/core
+cargo check --package localsend-cli
+cargo test --package server
 ```
 
-Checks (what CI runs):
-
-```bash
-fvm dart format --set-exit-if-changed lib test   # CI deletes lib/gen first; generated code is not format-checked
-fvm flutter analyze
-fvm flutter test
-fvm flutter test test/unit/util/security_helper_test.dart          # single file
-fvm flutter test --plain-name 'some test name'                     # single test
-```
-
-Formatting is **150 columns** (`page_width: 150` in `analysis_options.yaml`, `trailing_commas: preserve`). Any tool that reformats generated Dart at 80 columns creates pure noise — reformat with `fvm dart format` afterwards.
-
-Rust:
-
-```bash
-cargo test --features full       # in packages/core — see "Core crate features" below
-cargo clippy --features full
-cargo check                      # in packages/localsend_isolates/rust, server, cli
-```
-
-FRB codegen — run from `packages/localsend_isolates/`:
-
-```bash
-flutter_rust_bridge_codegen generate    # config in flutter_rust_bridge.yaml (dart_format_line_length: 150)
-```
-
-Codegen has a habit of rewriting `app/test/mocks.mocks.dart` at 80 columns; revert that file if it shows up in the diff.
-
-`packages/localsend_isolates` has its own `build.yaml` and needs its own `build_runner` run when its models change (`pub get` is shared via the pub workspace). CI additionally runs `flutter pub get` in `packages/localsend_isolates/rust_builder/cargokit/build_tool`.
+GTK 4.10 or newer is required (gtk4-rs feature `v4_10`); CI (`.github/workflows/build.yml`) builds in an Arch Linux container.
 
 ## Core crate features
 
@@ -85,36 +49,27 @@ Codegen has a habit of rewriting `app/test/mocks.mocks.dart` at 80 columns; reve
 
 ## Architecture
 
-### State management
+### Desktop app (`gtk/`)
 
-Refena (`refena_flutter`), not Riverpod. Providers live in `app/lib/provider/`; `NotifierProvider` for plain state, `ReduxProvider` + dispatched action classes for anything the isolate layer touches. `app/lib/config/init.dart` (`preInit`) is the bootstrap: it initialises logging, `RustLib.init()`, persistence, the isolate container, tray/window, and returns the `RefenaContainer` that `main.dart` mounts.
-
-Models are `dart_mappable` (`@MappableClass`, `.mapper.dart` parts) with renamed methods — `fromJson`/`toJson` are the **Map** converters and `deserialize`/`serialize` are the string ones (configured in both `build.yaml` files). Freezed is used for FRB-adjacent unions.
-
-### Isolates
-
-The heavy networking never runs on the main isolate. `packages/localsend_isolates/lib/src/isolate/`:
-
-- `parent/parent_isolate_provider.dart` — `ParentIsolateState` holds one `IsolateConnector` per child (http scan discovery, multicast discovery, http upload, http server) plus a `SyncState` mirrored into every child. `IsolateSetupAction` spawns them.
-- `parent/actions.dart`, `parent/actions_sync.dart` — the only supported way for the app to talk to the children.
-- `child/*_isolate.dart` — child entry points; they translate typed task messages into calls on `lib/src/task/`.
-- `lib/src/task/` — pure helpers only; **isolate logic is prohibited there** (see its `README.md`).
-
-State that children need (alias, port, protocol, whether the server runs, whether web send is on) is pushed via `IsolateSyncServerStateAction`. Children read `syncState` at start, so sync **before** starting the server.
+- `src/main.rs` — `gtk::Application` with `HANDLES_OPEN` (one instance per session; a second `localsend FILE…` hands the files to it), the `--hidden`, `--self-test` and `--screenshot` modes, and `load_startup` (settings, identity, favorites, history, one-time import of the Flutter app's `shared_preferences.json`).
+- `src/backend/` — everything on the tokio runtime (`backend::runtime()`). `Network` is an actor that owns the HTTP server and the discovery, so starts, restarts and stops never overlap; it restarts the discovery only when a discovery-relevant setting changed. `send.rs` is one outgoing transfer (prepare-upload with PIN retry, uploads, cancel). `files.rs` turns the selection into `FileDto`s (folders recursively, a single short text as a message).
+- `src/ui/` — all state lives on the GTK main thread in one `Rc<App>` (`ui/mod.rs`). The network side reports through a single `BackendEvent` channel that a `glib::spawn_future_local` loop drains; responder oneshots (`decision_tx`, `target_tx`) are answered from there. Pages are plain structs with `new(&Weak<App>)` and `refresh(&App)`; there is no widget subclassing.
+- Do not hold a `RefCell` borrow of `App` state across a call that refreshes a page: the refresh borrows the same state.
+- Persistence: `$XDG_CONFIG_HOME/localsend/` — `settings.toml` (`config.rs`, every key has a serde default), `identity.pem` (`identity.rs`), `favorites.json` and `history.json` (`store.rs`). Offline mode (`--self-test`, `--screenshot`) uses a temporary directory and never writes the user's files.
+- Styling: `data/style.css`, loaded at application priority. Colors come only from the theme's named colors (`@theme_bg_color`, `@borders`, …); corners are square. The window is undecorated.
+- Tray: `ksni` (StatusNotifierItem over D-Bus); its menu sends `BackendEvent::Tray`.
 
 ### Networking (Rust)
 
-The HTTP server and client are Rust, not Dart. `packages/core/src/http/server/` implements protocol v2 (v1 endpoints are not served) plus the "web send" download flow (`server/web.rs`) and an internal `show` endpoint used to foreground an already-running instance.
+The HTTP server and client live in the core crate. `packages/core/src/http/server/` implements protocol v2 (v1 endpoints are not served) plus the "web send" download flow (`server/web.rs`).
 
 Integration is channel-based: `start_with_port` takes a `ServerConfigV2 { pin, event_tx, web_send }` and emits `ServerEventV2` events (`Register`, `PrepareUpload` with a `decision_tx` oneshot, `FileUpload` with a byte stream + `result_tx`, `PrepareDownload`, `SessionEnd`, `PrepareUploadAborted`, `CancelReceived`). Only **one upload session is active at a time**; cancellation safety comes from drop guards (`PendingSessionGuard`, `UploadGuard`, `PendingWebSessionGuard`). There is deliberately no `auto_accept` in core — the app auto-accepts by answering `decision_tx` immediately. New server→app interactions should extend `ServerEventV2` rather than adding side channels.
 
-The FRB layer (`packages/localsend_isolates/rust/src/api/server.rs`) exposes `start_server` + an opaque `RsHttpServer` whose `listen` merges the v2, web-send and internal channels into one `RsServerEvent` stream; responder oneshots stay on the Rust side. On the Dart side `child/server_isolate.dart` turns those into `HttpServerEvent`s, which `app/lib/provider/network/server/server_provider.dart` routes to `ReceiveController` / `SendController` — these are **event handlers, not route handlers**.
-
-Save targets are decided in Dart (`prepareFileSaveTarget`) and written by Rust: a path, or an Android SAF file descriptor obtained through the `org.localsend.localsend_app/localsend` method channel. Gallery saves go through a cache file first.
+The GTK app routes these events in `gtk/src/ui/mod.rs` (`handle_server_event`). Save targets are decided there (`util::receive_path`: the destination folder plus the sanitized folder structure of the sender's file name, never outside the destination) and written by the core as a `FileUploadTarget::Path`.
 
 Server event `ip`s are `PeerIp` (IP + IPv6 scope): a link-local peer renders as `fe80::1%3`, which the HTTP client accepts back as a host, so event ips stay dialable.
 
-TLS uses per-device on-the-fly certificates with **mandatory client certificates** (optional while the web pages are served, so browsers can connect); the peer identity is the uppercase-hex SHA-256 of the client cert DER, and `Register` is simply not emitted when a payload's claimed fingerprint disagrees with the cert or no cert was presented; `prepare-upload` with a cert whose fingerprint disagrees with the claim is rejected with 403. Use `PrepareUpload`'s `sender_fingerprint` (Dart: `event.senderFingerprint`), never `info.fingerprint`: it is the cert fingerprint on TLS, the self-reported one only in encryption-off mode, and `null` for a cert-less TLS client (a browser while the web pages are served) — such a sender is anonymous and must never match a favorite.
+TLS uses per-device on-the-fly certificates with **mandatory client certificates** (optional while the web pages are served, so browsers can connect); the peer identity is the uppercase-hex SHA-256 of the client cert DER, and `Register` is simply not emitted when a payload's claimed fingerprint disagrees with the cert or no cert was presented; `prepare-upload` with a cert whose fingerprint disagrees with the claim is rejected with 403. Use `PrepareUpload`'s `sender_fingerprint`, never `info.fingerprint`: it is the cert fingerprint on TLS, the self-reported one only in encryption-off mode, and `null` for a cert-less TLS client (a browser while the web pages are served) — such a sender is anonymous and must never match a favorite.
 
 Both the receive pin and the web-send pin are fixed at server start, so changing either restarts the server.
 
@@ -133,12 +88,8 @@ One socket is bound per interface IPv4 address (`SO_REUSEPORT`/`SO_REUSEADDR` + 
 
 ### i18n
 
-Slang, source files in `app/assets/i18n/` (`<locale>.json` plus `_missing_translations_<locale>.json`), generated output in `app/lib/gen/`. Translations are contributed via pull requests; fields prefixed with `@` are metadata for translators and are not used by the app. `app/test/unit/i18n_test.dart` guards the locale set.
-
-### FOSS build
-
-`in_app_purchase` and the donation UI are stripped for F-Droid by `support/scripts/remove_proprietary_dependencies.sh`, which relies on the `# [FOSS_REMOVE]` pubspec marker and `// [FOSS_REMOVE_START]` / `// [FOSS_REMOVE_END]` comment pairs. Preserve those markers when editing `lib/config/init.dart`, `lib/pages/donation/*`, or `lib/provider/purchase_provider.dart`.
+The GTK app is English only; the Flutter app's Slang/Weblate translations went with it.
 
 ## Release notes
 
-`app/pubspec.yaml`'s version must match `#define MyAppVersion` in `support/scripts/compile_windows_exe-inno.iss` and the `version` in `cli/Cargo.toml` (the CLI prints it in its start banner) — CI fails on a mismatch. Platform build commands and release steps are documented in `README.md` ("Building") and `CONTRIBUTING.md` ("Release").
+`gtk/Cargo.toml` and `cli/Cargo.toml` carry the same version (the CLI prints it in its start banner) — CI fails on a mismatch. `support/scripts/release.sh <version>` bumps both. A release is the tag `<version>` (no `v`): the workflow fails when the tag differs from the version, builds the tarball with `packaging/make-release-tarball.sh` and publishes it with the `## <version>` section of `CHANGELOG.md` as notes. Afterwards run `updpkgsums` in `aur/localsend-gtk-bin`. `packaging/install.sh` is the one place that lists the installed files (binary, desktop entry, icons, metainfo, completions in `gtk/data/completions/`); new command line options need all three completion files updated.

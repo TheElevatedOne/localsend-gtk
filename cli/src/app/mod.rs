@@ -141,7 +141,6 @@ async fn start_network(identity: &Arc<storage::Identity>) -> anyhow::Result<Netw
         identity.port,
         Some(identity.tls_config()),
         identity.client_info(),
-        None,
         Some(ServerConfigV2 {
             pin: None,
             verify_checksums: true,

@@ -380,6 +380,7 @@ pub(crate) async fn prepare_upload(
             session_id: session_id.clone(),
             sender_ip: client_info.ip,
             files,
+            cancel: CancellationToken::new(),
         }));
     }
     pending_guard.disarm();
@@ -416,7 +417,7 @@ pub(crate) async fn upload(
     };
 
     // Validate the request and mark the file as in progress.
-    let file_dto = {
+    let (file_dto, cancelled) = {
         let mut slot = v2.session.lock().await;
         let Some(SessionStateV2::Active(session)) = slot.as_mut() else {
             return Err(invalid_token_error());
@@ -432,7 +433,7 @@ pub(crate) async fn upload(
         }
         file.status = FileStatusV2::InProgress;
         file.attempts = file.attempts.saturating_add(1);
-        file.dto.clone()
+        (file.dto.clone(), session.cancel.clone())
     };
 
     // Marks the file as failed if this request is aborted mid-transfer.
@@ -463,19 +464,30 @@ pub(crate) async fn upload(
         return Err(AppError::Status(StatusCode::INTERNAL_SERVER_ERROR));
     }
 
-    let Ok(target) = target_rx.await else {
+    let target = tokio::select! {
+        target = target_rx => target.ok(),
+        _ = cancelled.cancelled() => None,
+    };
+    let Some(target) = target else {
         upload_guard.finish(SaveResult::Failed).await;
-        return Err(AppError::Status(StatusCode::INTERNAL_SERVER_ERROR));
+        return Err(session_cancelled_or_failed(&cancelled));
     };
 
-    let result = common::save::save_req_to_target(
-        req,
-        target,
-        file_size,
-        expected_sha256.as_deref(),
-        timestamps,
-    )
-    .await;
+    // A cancelled session stops the upload: dropping the save future closes
+    // the target (a file writer ends, the application's result channel fails).
+    let result = tokio::select! {
+        result = common::save::save_req_to_target(
+            req,
+            target,
+            file_size,
+            expected_sha256.as_deref(),
+            timestamps,
+        ) => result,
+        _ = cancelled.cancelled() => {
+            upload_guard.finish(SaveResult::Failed).await;
+            return Err(session_cancelled_or_failed(&cancelled));
+        }
+    };
 
     upload_guard.finish(result).await;
 
@@ -486,6 +498,15 @@ pub(crate) async fn upload(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Checksum mismatch".to_string(),
         )),
+    }
+}
+
+/// The error for an upload that could not complete: a conflict when the
+/// session was cancelled meanwhile, an internal error otherwise.
+fn session_cancelled_or_failed(cancelled: &CancellationToken) -> AppError {
+    match cancelled.is_cancelled() {
+        true => AppError::Message(StatusCode::CONFLICT, "Session cancelled".to_string()),
+        false => AppError::Status(StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
 
@@ -532,6 +553,7 @@ pub(crate) async fn cancel(
                 Some(SessionStateV2::Active(session))
                     if session.session_id == *session_id && session.sender_ip == client_info.ip =>
                 {
+                    session.cancel.cancel();
                     *slot = None;
                     true
                 }

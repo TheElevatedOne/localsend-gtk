@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.localsend.localsend_app</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>LocalSend</name>
+  <summary>Share files to nearby devices</summary>
+  <description>
+    <p>GTK 4 rewrite of the LocalSend desktop app. It sends files, folders and text to the devices on your local
+      network without an internet connection, and works with LocalSend on every other platform.</p>
+    <ul>
+      <li>Send and receive files, folders, text and the clipboard</li>
+      <li>Quick Save, favorites and a receive PIN</li>
+      <li>Manual sending by IP address or hashtag</li>
+      <li>Share and receive through a browser link with a QR code</li>
+      <li>History, tray icon and autostart</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">org.localsend.localsend_app.desktop</launchable>
+  <provides>
+    <binary>localsend</binary>
+  </provides>
+  <developer id="io.github.theelevatedone">
+    <name>TheElevatedOne</name>
+  </developer>
+  <url type="homepage">https://github.com/TheElevatedOne/localsend-gtk</url>
+  <url type="bugtracker">https://github.com/TheElevatedOne/localsend-gtk/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The Send tab with a selection and nearby devices</caption>
+      <image>https://raw.githubusercontent.com/TheElevatedOne/localsend-gtk/main/docs/screenshots/send.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+</component>

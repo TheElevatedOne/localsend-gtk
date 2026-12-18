@@ -1,318 +1,212 @@
-# LocalSend
+# LocalSend GTK
 
-[![CI status][ci-badge]][ci-workflow]
-[![Packaging status][packaging-badge]][packaging-link]
+![Static Badge](https://img.shields.io/badge/CLAUDE-VIBECODED?style=for-the-badge&logo=claude&label=VIBECODED&labelColor=%23333333&color=%23de7356)
 
-[ci-badge]: https://github.com/localsend/localsend/actions/workflows/ci.yml/badge.svg
-[ci-workflow]: https://github.com/localsend/localsend/actions/workflows/ci.yml
-[packaging-badge]: https://repology.org/badge/tiny-repos/localsend.svg
-[packaging-link]: https://repology.org/project/localsend/versions
+<p align="center"><img src="gtk/data/icons/hicolor/128x128/apps/org.localsend.localsend_app.png" alt="LocalSend icon" width="128"></p>
 
-[Homepage][homepage] • [Discord][discord] • [GitHub][github] • [Codeberg][codeberg]
+A file sharing app for Linux, written in Rust with GTK 4 (no libadwaita). It rewrites the desktop app of
+[LocalSend][upstream] (Flutter) on top of LocalSend's own Rust protocol crate, so it sends files, folders and text
+to LocalSend on any other device in your local network, without an internet connection.
 
-[English (Default)](README.md) • [中文](/support/readme/README_ZH.md)
+![The Send tab with three selected items and three nearby devices](docs/screenshots/send.png)
 
-[homepage]: https://localsend.org
-[discord]: https://discord.gg/GSRWmQNP87
-[github]: https://github.com/localsend/localsend
-[codeberg]: https://codeberg.org/localsend/localsend
+| Receive | Incoming request | Transfer |
+|---|---|---|
+| ![Receive tab with the device name, address and Quick Save](docs/screenshots/receive.png) | ![Request page asking to accept files from another device](docs/screenshots/request.png) | ![Progress page with per-file and total progress](docs/screenshots/progress.png) |
 
-LocalSend is a free, open-source app that allows you to securely share files and messages with nearby devices over your local network without needing an internet connection.
+## Sections
 
-- [About](#about)
-- [Sponsors](#sponsors)
-- [Screenshots](#screenshots)
-- [Download](#download)
-- [How It Works](#how-it-works)
-- [Dependency Hierarchy](#dependency-hierarchy)
-- [Getting Started](#getting-started)
-- [Command Line Interface](#command-line-interface)
-- [Contributing](#contributing)
-  - [Translation](#translation)
-  - [Bug Fixes and Improvements](#bug-fixes-and-improvements)
-- [Troubleshooting](#troubleshooting)
-- [Building](#building)
-  - [Android](#android)
-  - [iOS](#ios)
-  - [macOS](#macos)
-  - [Windows](#windows)
-  - [Linux](#linux)
+- **[Features](#features)**
+- **[What changed from LocalSend](#what-changed-from-localsend)**
+- **[Installation](#installation)**
+- **[Desktop App](#desktop-app)**
+  - [Configuration](#configuration)
+- **[Command line client](#command-line-client)**
+- **[Troubleshooting](#troubleshooting)**
+- **[Building](#building)**
+- **[Credits and license](#credits-and-license)**
 
-## About
+## Features
 
-LocalSend is a cross-platform app that enables secure communication between devices using a REST API and HTTPS encryption. Unlike other messaging apps that rely on external servers, LocalSend doesn't require an internet connection or third-party servers, making it a fast and reliable solution for local communication.
+- **Works with every LocalSend**: protocol v2 over HTTPS with per-device certificates, multicast discovery
+  (IPv4 and IPv6) and subnet scans. The protocol code is upstream's.
+- **Send** files, folders, text and the clipboard (<kbd>Ctrl</kbd>+<kbd>V</kbd>), or drop files on the window.
+  `localsend FILE…` adds files to the window that is already open.
+- **Receive** with Accept/Decline, **Quick Save** (off, favorites only, everyone) and an optional PIN.
+- **Favorites and manual sending** by IP address or hashtag (`#42`). A favorite only gets files when the device
+  answering at its address still has the saved fingerprint.
+- **Share via link / Receive via link**: browsers download from or upload to this device, with a QR code.
+- **History**, **tray icon** (StatusNotifierItem), **autostart**, desktop notifications with Accept/Decline.
+- **Follows the GTK theme**: all colours come from the GTK theme (pywal themes included), corners are square and
+  the window has no title bar.
 
-## Sponsors
+| Part | Binary / file | Use it for |
+|---|---|---|
+| Desktop app | `localsend` (`gtk/`) | Sending and receiving with a window |
+| Command line client | `localsend-cli` (`cli/`) | Terminals and scripts; built from source |
+| Protocol crate | `packages/core` | The LocalSend protocol in Rust, shared by both |
+| Signaling server | `server/` | WebRTC signaling, deployed separately |
 
-Supported by TestMu AI
+## What changed from LocalSend
 
-<a href="https://www.testmuai.com/?utm_medium=sponsor&utm_source=localsend" target="_blank">
-    <img src="https://localsend.org/img/sponsors/tesmu.svg" style="vertical-align: middle;" width="250" height="45" />
-</a>
+- **Linux only.** The Flutter app and its Android, iOS, macOS and Windows builds are not part of this repository.
+  Use [LocalSend][upstream] on those platforms.
+- **English only** for now.
+- **Own configuration** in `~/.config/localsend`. The first start imports the settings, identity and favorites of
+  the Flutter app (read-only), so other devices keep recognizing this one.
+- **No in-app donations, update check or "What's new" page.**
+- The window class is `localsend`.
 
-## Screenshots
+## Installation
 
-<img src="https://localsend.org/img/screenshot-iphone.webp" alt="iPhone screenshot" height="300"/> <img src="https://localsend.org/img/screenshot-pc.webp" alt="PC screenshot" height="300"/>
+Requirements: Linux, GTK 4.10 or newer. A tray icon needs a StatusNotifierItem host (Waybar, KDE Plasma, …).
 
-## Download
+### Arch Linux
 
-[![Packaging status](https://repology.org/badge/tiny-repos/localsend.svg)](https://repology.org/project/localsend/versions)
+The packages are not on the AUR yet. The PKGBUILDs are in [aur/](aur):
 
-It is recommended to download the app either from an app store or from a package manager because the app does not have an auto-update.
+| Package | Builds |
+|---|---|
+| `localsend-gtk-bin` | The release tarball (once a release exists) |
+| `localsend-gtk-git` | The current `main` branch from source |
 
-| Windows                 | macOS                   | Linux              | Android        | iOS           | Fire OS    |
-|-------------------------|-------------------------|--------------------|----------------|---------------|------------|
-| [Winget][]              | [App Store][]           | [Flathub][]        | [Play Store][] | [App Store][] | [Amazon][] |
-| [Scoop][]               | [Homebrew][]            | [Nixpkgs][]        | [F-Droid][]    |               |            |
-| [Chocolatey][]          | [DMG Installer][latest] | [Snap][]           | [APK][latest]  |               |            |
-| [EXE Installer][latest] |                         | [AUR][]            |                |               |            |
-| [Portable ZIP][latest]  |                         | [TAR][latest]      |                |               |            |
-|                         |                         | [DEB][latest]      |                |               |            |
-|                         |                         | [AppImage][latest] |                |               |            |
-
-Read more about [distribution channels][].
-
-[windows store]: https://www.microsoft.com/store/apps/9NCB4Z0TZ6RR
-[app store]: https://apps.apple.com/us/app/localsend/id1661733229
-[play store]: https://play.google.com/store/apps/details?id=org.localsend.localsend_app
-[f-droid]: https://f-droid.org/packages/org.localsend.localsend_app
-[amazon]: https://www.amazon.com/dp/B0BW6MP732
-[winget]: https://github.com/microsoft/winget-pkgs/tree/master/manifests/l/LocalSend/LocalSend
-[scoop]: https://scoop.sh/#/apps?s=0&d=1&o=true&q=localsend&id=fb88113be361ca32c0dcac423cb4afdeda0b0c66
-[chocolatey]: https://community.chocolatey.org/packages/localsend
-[homebrew]: https://formulae.brew.sh/cask/localsend
-[flathub]: https://flathub.org/apps/details/org.localsend.localsend_app
-[nixpkgs]: https://search.nixos.org/packages?show=localsend
-[snap]: https://snapcraft.io/localsend
-[aur]: https://aur.archlinux.org/packages/localsend-bin
-[latest]: https://github.com/localsend/localsend/releases/latest
-[distribution channels]: https://github.com/localsend/localsend/blob/main/CONTRIBUTING.md#distribution
-
-**Compatibility**
-
-| Platform | Minimum Version | Note                                                                                                                        |
-|----------|-----------------|-----------------------------------------------------------------------------------------------------------------------------|
-| Android  | 7.0             | The last version to support Android 5 and 6 is v1.17.0.                                                                     |
-| iOS      | 13.0            | The last version to support iOS 12 is v1.17.0. Sharing from other apps requires iOS 14 or later.                               |
-| macOS    | 11 Big Sur      | Use OpenCore Legacy Patcher 2.0.2 (See [#1005](https://github.com/localsend/localsend/issues/1005#issuecomment-2449899384)) |
-| Windows  | 10              | The last version to support Windows 7 is v1.15.4.   |
-| Linux    | N.A.            | Deps: Gnome: `xdg-desktop-portal` and `xdg-desktop-portal-gtk`, KDE: `xdg-desktop-portal` and `xdg-desktop-portal-kde`      |
-
-## Setup
-
-In most cases, LocalSend should work out of the box. However, if you are having trouble sending or receiving files, you may need to configure your firewall to allow LocalSend to communicate over your local network.
-
-| Traffic Type | Protocol | Port  | Action |
-|--------------|----------|-------|--------|
-| Incoming     | TCP, UDP | 53317 | Allow  |
-| Outgoing     | TCP, UDP | Any   | Allow  |
-
-On Linux, for example with `ufw`: `sudo ufw allow 53317`. With `firewalld`: `sudo firewall-cmd --permanent --add-port=53317/tcp`, `sudo firewall-cmd --permanent --add-port=53317/udp`, then `sudo firewall-cmd --reload`.
-
-Also make sure to disable AP isolation on your router. It should be usually disabled by default but some routers may have it enabled (especially guest networks).
-See [troubleshooting](#troubleshooting) for more information.
-
-**Portable Mode**
-
-(Introduced in v1.13.0)
-
-Create a file named `settings.json` located in the same directory as the executable.
-This file can be empty.
-The app will use this file to store settings instead of the default location.
-
-**Start hidden**
-
-(Updated in v1.15.0)
-
-To start the app hidden (only in tray), use the `--hidden` flag (example: `localsend_app.exe --hidden`).
-
-On v1.14.0 and earlier, the app starts hidden if `autostart` flag is set, and the hidden setting is enabled.
-
-## How It Works
-
-LocalSend uses a secure communication protocol that allows devices to communicate with each other using a REST API. All data is sent securely over HTTPS, and the TLS/SSL certificate is generated on the fly on each device, ensuring maximum security.
-
-For more information on the LocalSend Protocol, see the [documentation](https://github.com/localsend/protocol).
-
-## Dependency Hierarchy
-
-![Dependency hierarchy](support/docs/dependency-hierarchy.svg)
-
-## Getting Started
-
-To compile LocalSend from the source code, follow these steps:
-
-1. Install Flutter [directly](https://flutter.dev) or using [fvm](https://fvm.app) (see [version required](.fvmrc))
-2. Install [Rust](https://www.rust-lang.org/tools/install)
-3. Clone the `LocalSend` repository
-4. Run `cd app` to enter the app directory
-5. Run `flutter pub get` to download dependencies
-6. Run `flutter run` to start the app
-
-> [!NOTE]
-> LocalSend currently requires an older Flutter version (specified in [.fvmrc](.fvmrc))
-> and thus build issues may be caused by a mismatch between the required and the (system-wide) installed Flutter version.  
-> To make development more consistent, LocalSend uses [fvm](https://fvm.app) to manage the project Flutter version.
-> After installing `fvm`, run `fvm flutter` instead of `flutter`.
-
-## Command Line Interface
-
-The LocalSend CLI is a terminal client built on LocalSend Protocol v2.
-
-Linux CLI archives on the [releases page](https://github.com/localsend/localsend/releases) are available for x86-64 and ARM64. Use the `-musl.tar.gz` archives for Alpine Linux (static musl binaries); the other Linux CLI archives use glibc.
-
-On macOS and Linux, install the CLI with [Homebrew](https://brew.sh):
-
-```shell
-brew update
-brew install localsend-cli
+```sh
+git clone https://github.com/TheElevatedOne/localsend-gtk.git
+cd localsend-gtk/aur/localsend-gtk-git
+makepkg -si
 ```
 
-To upgrade an existing installation:
+Both replace the `localsend` package.
 
-```shell
-brew update
-brew upgrade localsend-cli
+### Release tarball
+
+[Releases][releases] carry `localsend-gtk-<version>-linux-x86_64.tar.gz`, laid out for `/usr`:
+
+```sh
+tar -xzf localsend-gtk-<version>-linux-x86_64.tar.gz
+sudo cp -a localsend-gtk-<version>-linux-x86_64/{bin,share} /usr/local/
 ```
 
-Run `localsend-cli --help` to see every available option and hotkey.
+## Desktop App
 
-Use the `send` command with one or more files, directories, or a mixture of both:
+Start `localsend` from your application menu or a terminal. The window has three tabs:
 
-```shell
-localsend-cli send report.pdf photo.jpg ./project-backup
+- **Receive** shows this device's name, its addresses (`#42` is the last number of the IPv4 address, which other
+  devices accept in **Manual sending**) and **Quick Save**: Off, Favorites (accept requests from favorite devices
+  without asking) or On.
+- **Send** collects files, folders, text and the clipboard (<kbd>Ctrl</kbd>+<kbd>V</kbd>), or whatever you drop on
+  the window, and lists the nearby devices. Click a device to send. **Share via link** serves the selection to
+  browsers, **Receive via link** (on the Receive tab) lets browsers upload to this device.
+- **Settings** holds everything else: the tray, autostart, the download folder, a receive PIN, the device name, port,
+  encryption and network interfaces.
+
+Files given on the command line are added to the send selection; a second `localsend` call hands them to the
+running window:
+
+```sh
+localsend report.pdf ./photos
 ```
 
-The command opens the discovered-device list; select the destination interactively
-and press Enter to start the transfer.
+| Option                   | Effect                                                                    |
+|--------------------------|---------------------------------------------------------------------------|
+| `--hidden`               | Start in the tray without showing the window (what autostart uses)        |
+| `--version`              | Print the version                                                         |
+| `--self-test`            | Build every page without showing it, then exit (77 without a display)     |
+| `--screenshot PAGE FILE` | Render a page with sample data to a PNG, without network access           |
 
-To select the destination without an interactive device list, pass its exact alias
-or IP address:
+### Configuration
 
-```shell
-localsend-cli send --to "Cute Tomato" report.pdf
-localsend-cli send --to 192.168.27.26 report.pdf
-```
+The app keeps its files in `$XDG_CONFIG_HOME/localsend` (usually `~/.config/localsend`) and creates them on the first
+start. On that first start it also imports the settings, the identity and the favorites of the former Flutter app
+from `~/.local/share/org.localsend.localsend_app/shared_preferences.json`, so other devices keep recognizing it.
 
-An alias must uniquely identify a discovered device. An IP address is probed directly
-over HTTPS on LocalSend's default port (`53317`).
+| File             | Contents                                                                      |
+|------------------|-------------------------------------------------------------------------------|
+| `settings.toml`  | The settings below, written by the Settings tab                               |
+| `identity.pem`   | This device's certificate and private key; its SHA-256 identifies the device |
+| `favorites.json` | Favorite devices                                                              |
+| `history.json`   | Received files and messages (the latest 200)                                  |
 
-To send a text message instead of files, use `--text` together with `--to`.
-Pass `-` to read the text from stdin:
+| Key in `settings.toml`         | Default                 | Description                                                  |
+|--------------------------------|-------------------------|--------------------------------------------------------------|
+| `alias`                        | random, e.g. `Cute Tomato` | The name other devices see                                |
+| `device_type`, `device_model`  | `desktop`, `Linux`      | Shown on other devices                                       |
+| `port`                         | `53317`                 | HTTP server and multicast port                               |
+| `multicast_group`              | `224.0.0.167`           | Discovery group (IPv6: `ff12::fd3a:e420`)                    |
+| `https`                        | `true`                  | Encryption; `false` serves plain HTTP                        |
+| `network_whitelist`, `network_blacklist` | `[]`          | Interface address patterns, `*` matches one number           |
+| `discovery_timeout_ms`         | `500`                   | Timeout per address of a subnet scan                         |
+| `destination`                  | the Downloads folder    | Where received files are saved; folders are recreated        |
+| `quick_save`                   | `off`                   | `off`, `favorites` or `on`                                   |
+| `receive_pin`                  | `""`                    | PIN that senders have to enter; empty for none               |
+| `auto_finish`                  | `false`                 | Close the progress page after a successful transfer          |
+| `save_to_history`              | `true`                  | Record received files and messages                           |
+| `verify_checksums`             | `true`                  | Check the SHA-256 that senders provide                       |
+| `create_checksums`             | `false`                 | Send a SHA-256 of every file                                 |
+| `send_mode`                    | `single`                | `single` clears the selection after a transfer, `multiple` keeps it |
+| `share_via_link_auto_accept`   | `false`                 | Accept browsers in "Share via link" without asking           |
+| `receive_via_link_auto_accept` | `false`                 | Accept uploads in "Receive via link" without asking          |
+| `show_tray_icon`               | `true`                  | Show the tray icon                                           |
+| `minimize_to_tray`             | `false`                 | Closing the window hides it to the tray                      |
 
-```shell
-localsend-cli send --to "Cute Tomato" --text "https://localsend.org"
+Autostart is a desktop entry, `$XDG_CONFIG_HOME/autostart/localsend_app.desktop`, written by **Settings → General →
+Autostart after login**.
+
+## Command line client
+
+`localsend-cli` is upstream's terminal client for the same protocol. It is not packaged here; build it with
+`cargo build --release --package localsend-cli` and run `localsend-cli --help` for every option and hotkey.
+
+```sh
+localsend-cli send report.pdf photo.jpg ./project-backup     # pick the device from a list
+localsend-cli send --to "Cute Tomato" report.pdf             # by exact alias or IP address
 echo "Hello" | localsend-cli send --to "Cute Tomato" --text -
 ```
 
-A single trailing line break is dropped from stdin. Text longer than 64 KB is sent as
-a `.txt` file instead. Stdin must be UTF-8 and at most 16 MB; send other data as a file.
-
-Directories are collected recursively. Their selected root names and nested paths
-are preserved on the receiver. Empty directories are not sent because LocalSend
-transfers file entries rather than directory entries.
-
-## Contributing
-
-We welcome contributions from anyone interested in helping improve LocalSend. If you'd like to contribute, there are a few ways to get involved:
-
-### Translation
-
-You can help translate LocalSend into other languages by forking this repository and opening a pull request.
-
-The translations are located in the [app/assets/i18n](https://github.com/localsend/localsend/tree/main/app/assets/i18n) directory. Edit the `_missing_translations_<locale>.json` or `<locale>.json` file to add or update translations.
-
-**_Take note:_ Fields decorated with `@` are not meant to be translated; they are not used in the app in any way, being merely informative text about the file or to give context to the translator.**
-
-### Bug Fixes and Improvements
-
-- **Bug Fixes:** If you find a bug, please create a pull request with a clear description of the issue and how to fix it.
-- **Improvements:** Have an idea for how to improve LocalSend? Please create an issue first to discuss why the improvement is needed.
-
-For more information, see the [contributing guide](https://github.com/localsend/localsend/blob/main/CONTRIBUTING.md).
-
 ## Troubleshooting
 
-| Issue              | Platform (Sending) | Platform (Receiving) | Solution                                                                                                                                |
-|--------------------|--------------------|----------------------|-----------------------------------------------------------------------------------------------------------------------------------------|
-| Device not visible | Any                | Any                  | Make sure to disable AP-Isolation on your router. If it is enabled, connections between devices are forbidden.                          |
-| Device not visible | Any                | Windows              | Make sure to configure your network as a "private" network. Windows might be more restrictive when the network is configured as public. |
-| Device not visible | macOS, iOS         | Any                  | You can try to toggle the "Local Network" permission under "Privacy" in the OS settings.                                                |
-| Device not visible | Any                | Any                  | If a VPN is active, allow local/LAN traffic or temporarily disable the VPN. Some VPNs block local network connections by default.       |
-| Device not visible | Any                | Any                  | Use manual sending to enter the receiver's IP address directly. If that works, add the device to favorites so it is probed directly.    |
-| Speed too slow     | Any                | Any                  | Use 5 Ghz; Disable encryption on both devices                                                                                           |
-| Speed too slow     | Any                | Android              | Known issue. https://github.com/flutter-cavalry/saf_stream/issues/4                                                                     |
+| Issue | Solution |
+|---|---|
+| Device not visible | Disable AP isolation on the router; it blocks connections between devices. |
+| Device not visible | Open TCP and UDP port 53317 in the firewall of both devices. |
+| Device not visible | If a VPN is active, allow LAN traffic or turn the VPN off. |
+| Device not visible | Use **Manual sending** with the receiver's IP address. If that works, add the device to the favorites. |
+| "Multicast discovery is unavailable" on the Send tab | Devices are then only found by scanning. Check **Settings → Network** (interfaces, multicast group). |
+| Speed too slow | Use 5 GHz Wi-Fi or a cable. Turning off **Encryption** on both devices also helps. |
+
+Report bugs in the [issues][issues]. Say which version (`localsend --version`) and what the other device runs.
 
 ## Building
 
-These commands are intended for maintainers only. Make sure to run them from the `app` directory.
+You need [Rust](https://www.rust-lang.org/tools/install) (the version is pinned in
+[rust-toolchain.toml](rust-toolchain.toml)) and the GTK 4 development files: `sudo pacman -S gtk4` (Arch),
+`sudo apt install libgtk-4-dev` (Debian, Ubuntu) or `sudo dnf install gtk4-devel` (Fedora).
 
-### Android
-
-Traditional APK
-
-```bash
-flutter build apk
+```sh
+git clone https://github.com/TheElevatedOne/localsend-gtk.git
+cd localsend-gtk
+cargo build --release --package localsend-gtk    # target/release/localsend
+sudo packaging/install.sh target/release/localsend /usr/local
 ```
 
-AppBundle for Google Play
+`packaging/install.sh` installs the binary, the desktop entry, the icons, the AppStream metadata and the bash, zsh
+and fish completions under the given prefix. `packaging/make-release-tarball.sh <version>` packs the same files
+into `dist/`.
 
-```bash
-flutter build appbundle
+```sh
+cargo test --package localsend-gtk
+cargo run --package localsend-gtk -- --self-test    # builds every page offscreen
 ```
 
-### iOS
+## Credits and license
 
-```bash
-flutter build ipa
-```
+This is a fork of [LocalSend][upstream] by Tien Nam Do and its contributors. The protocol crate, the command
+line client and the signaling server are theirs; the GTK app replaces the Flutter app. The project is not
+affiliated with or endorsed by LocalSend. The protocol is documented in
+[localsend/protocol](https://github.com/localsend/protocol).
 
-### macOS
+Licensed under the [Apache License 2.0](LICENSE).
 
-```bash
-flutter build macos
-```
-
-### Windows
-
-**Traditional**
-
-```bash
-flutter build windows
-```
-
-**Local MSIX App**
-
-```bash
-flutter pub run msix:create
-```
-
-**Store ready**
-
-```bash
-flutter pub run msix:create --store
-```
-
-### Linux
-
-**Traditional**
-
-```bash
-flutter build linux
-```
-
-**AppImage**
-
-```bash
-appimage-builder --recipe AppImageBuilder.yml
-```
-
-**Snap**
-
-Instructions in [localsend/snap/README.md](https://github.com/localsend/snap/blob/main/README.md)
-
-## Contributors
-
-<a href="https://github.com/localsend/localsend/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=localsend/localsend"  alt="Localsend Contributors"/>
-</a>
+[upstream]: https://github.com/localsend/localsend
+[releases]: https://github.com/TheElevatedOne/localsend-gtk/releases
+[issues]: https://github.com/TheElevatedOne/localsend-gtk/issues

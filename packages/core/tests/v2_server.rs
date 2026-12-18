@@ -137,7 +137,6 @@ async fn start_test_server_with_verification(
             device_type: None,
             token: "server-fingerprint".to_string(),
         },
-        None,
         Some(ServerConfigV2 {
             pin,
             verify_checksums,
@@ -1038,7 +1037,6 @@ async fn test_prepare_upload_aborted_by_sender_disconnect() {
             device_type: None,
             token: "server-fingerprint".to_string(),
         },
-        None,
         Some(ServerConfigV2 {
             pin: None,
             verify_checksums: true,
@@ -1140,7 +1138,6 @@ async fn test_prepare_upload_cancelled_by_session_less_cancel() {
             device_type: None,
             token: "server-fingerprint".to_string(),
         },
-        None,
         Some(ServerConfigV2 {
             pin: None,
             verify_checksums: true,
@@ -1275,7 +1272,6 @@ async fn test_prepare_upload_aborted_by_sender_disconnect_tls() {
             device_type: None,
             token: "server-fingerprint".to_string(),
         },
-        None,
         Some(ServerConfigV2 {
             pin: None,
             verify_checksums: true,
@@ -1396,7 +1392,6 @@ async fn test_prepare_upload_normalizes_file_names_to_nfc() {
             device_type: None,
             token: "server-fingerprint".to_string(),
         },
-        None,
         Some(ServerConfigV2 {
             pin: None,
             verify_checksums: true,
@@ -1523,6 +1518,80 @@ async fn test_pin_too_many_attempts() {
         )
         .await;
     assert_status(result, 429);
+}
+
+/// Cancelling a session stops an upload that is still streaming: the upload
+/// request fails right away instead of writing the rest of the file.
+#[tokio::test]
+async fn test_cancel_stops_running_upload() {
+    let dir = std::env::temp_dir().join(format!("localsend-cancel-upload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let server = start_test_server(None, true, Some(dir.clone())).await;
+    let client = LsHttpClientV2::try_new_without_cert().unwrap();
+
+    let file = file_dto("file-a", "a.bin", 1024 * 1024);
+    let response = client
+        .prepare_upload(
+            ProtocolType::Http,
+            "127.0.0.1",
+            server.port,
+            None,
+            prepare_upload_request(&[file]),
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .response
+        .unwrap();
+
+    // A body that sends one chunk and then stalls, like a slow sender.
+    let (tx, rx) = mpsc::channel::<Bytes>(4);
+    tx.send(Bytes::from(vec![0u8; 1024])).await.unwrap();
+    let body = localsend::reqwest::Body::wrap_stream(
+        ReceiverStream::new(rx).map(Ok::<Bytes, std::io::Error>),
+    );
+    let upload = tokio::spawn({
+        let client = LsHttpClientV2::try_new_without_cert().unwrap();
+        let port = server.port;
+        let session_id = response.session_id.clone();
+        let token = response.files["file-a"].clone();
+        async move {
+            client
+                .upload(
+                    ProtocolType::Http,
+                    "127.0.0.1",
+                    port,
+                    None,
+                    &session_id,
+                    "file-a",
+                    &token,
+                    body,
+                    CancellationToken::new(),
+                )
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    client
+        .cancel(
+            ProtocolType::Http,
+            "127.0.0.1",
+            server.port,
+            &response.session_id,
+        )
+        .await
+        .unwrap();
+
+    let result = tokio::time::timeout(Duration::from_secs(5), upload)
+        .await
+        .expect("the upload kept running after the cancel")
+        .unwrap();
+    assert_status(result, 409);
+    assert!(!server.received.lock().await.contains_key("file-a"));
+    drop(tx);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Anyone on the network can send a request, so JSON bodies are buffered up to

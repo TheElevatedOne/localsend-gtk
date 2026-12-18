@@ -70,7 +70,6 @@ async fn start_register_server(
             device_type: Some(DeviceType::Headless),
             token: fingerprint.to_string(),
         },
-        None,
         Some(ServerConfigV2 {
             pin: None,
             verify_checksums: true,

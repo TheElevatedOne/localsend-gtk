@@ -20,13 +20,13 @@ consumers: "" {
     <table>
       <tr>
         <td style="width:100%"><h6 style="margin:0;font-size:1em;color:inherit">App</h6></td>
-        <td align="right" style="white-space:nowrap">Dart/Flutter</td>
+        <td align="right" style="white-space:nowrap">Rust/GTK 4</td>
       </tr>
       <tr>
-        <td colspan="2">/app/</td>
+        <td colspan="2">/gtk/</td>
       </tr>
       <tr>
-        <td colspan="2">Cross-platform App</td>
+        <td colspan="2">Linux desktop app</td>
       </tr>
     </table>
   || {
@@ -68,23 +68,6 @@ consumers: "" {
   }
 }
 
-localsend_isolates: ||md
-  <table>
-    <tr>
-      <td style="width:100%"><h6 style="margin:0;font-size:1em;color:inherit">LocalSend Isolates</h6></td>
-      <td align="right" style="white-space:nowrap">Dart + Rust</td>
-    </tr>
-    <tr>
-      <td colspan="2">/packages/localsend_isolates/</td>
-    </tr>
-    <tr>
-      <td colspan="2">Background thread and Rust bindings</td>
-    </tr>
-  </table>
-|| {
-  class: card
-}
-
 core: ||md
   <table>
     <tr>
@@ -109,8 +92,7 @@ core_hub: "" {
   style.opacity: 0
 }
 
-consumers.app -> localsend_isolates
+consumers.app -- core_hub
 consumers.cli -- core_hub
 consumers.server -- core_hub
-localsend_isolates -- core_hub
 core_hub -> core

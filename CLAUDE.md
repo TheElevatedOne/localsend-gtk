@@ -1,7 +1,7 @@
 # CLAUDE.md
 
-Always use **`fvm flutter`** / **`fvm dart`**, never the bare `flutter` / `dart` binaries — this repo pins its
-Flutter version in `.fvmrc` and the system-wide toolchain will not match it.
+This repository is a Rust workspace (GTK 4 desktop app, CLI, protocol core, signaling server). Build and test with
+`cargo` from the repository root; the GTK app needs the GTK 4 development files.
 
 Full guidance for this repository lives in AGENTS.md:
 

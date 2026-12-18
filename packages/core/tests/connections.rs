@@ -29,7 +29,6 @@ async fn start_test_server() -> (u16, oneshot::Sender<()>) {
             token: "server-fingerprint".to_string(),
         },
         None,
-        None,
         WebConfig::default(),
         stop_rx,
     )

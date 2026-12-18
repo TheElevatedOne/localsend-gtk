@@ -138,7 +138,6 @@ async fn start_test_server(
             device_type: None,
             token: "server-fingerprint".to_string(),
         },
-        None,
         Some(ServerConfigV2 {
             pin: None,
             verify_checksums: true,
@@ -308,7 +307,6 @@ async fn test_upload_page() {
             device_type: None,
             token: "server-fingerprint".to_string(),
         },
-        None,
         Some(ServerConfigV2 {
             pin: None,
             verify_checksums: true,
@@ -363,7 +361,6 @@ async fn test_custom_web_pages() {
             device_type: None,
             token: "server-fingerprint".to_string(),
         },
-        None,
         Some(ServerConfigV2 {
             pin: None,
             verify_checksums: true,

@@ -6,7 +6,7 @@ WORKDIR /app
 
 COPY Cargo.toml Cargo.lock ./
 COPY packages/core ./packages/core
-COPY packages/localsend_isolates/rust ./packages/localsend_isolates/rust
+COPY gtk ./gtk
 COPY server ./server
 COPY cli ./cli
 

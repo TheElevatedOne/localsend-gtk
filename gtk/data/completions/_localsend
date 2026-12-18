@@ -1,0 +1,9 @@
+#compdef localsend
+
+_arguments -s \
+    '(- *)'{-h,--help}'[show the help]' \
+    '(- *)--version[print the version]' \
+    '--hidden[start in the tray, without showing the window]' \
+    '(- *)--self-test[build the whole UI without showing it and exit]' \
+    '(- *)--screenshot[render a page with sample data to a PNG file]:page:(receive send settings history request progress web about):PNG file:_files -g "*.png"' \
+    '*:file to send:_files'

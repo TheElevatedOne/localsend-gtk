@@ -78,7 +78,6 @@ async fn server_survives_descriptor_exhaustion() {
             device_type: None,
             token: "target-fingerprint".to_string(),
         },
-        None,
         Some(ServerConfigV2 {
             pin: None,
             verify_checksums: true,

@@ -35,6 +35,10 @@ pub(crate) struct UploadSessionV2 {
 
     /// The accepted files, mapped by file ID.
     pub(crate) files: HashMap<String, SessionFileV2>,
+
+    /// Cancelled when the session is cancelled (by the sender or the
+    /// application); stops uploads that are still streaming.
+    pub(crate) cancel: CancellationToken,
 }
 
 impl UploadSessionV2 {

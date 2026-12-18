@@ -1,6 +1,5 @@
 pub mod common;
 mod connection_limit;
-pub mod internal;
 mod peer_ip;
 pub mod v2;
 pub mod v3;
@@ -9,7 +8,6 @@ pub mod web;
 pub use peer_ip::PeerIp;
 
 use crate::crypto::cert::{fingerprint_from_cert_der, public_key_from_cert_der};
-use crate::http::server::internal::{InternalConfig, InternalState};
 use crate::http::server::v2::ServerEventV2;
 use crate::http::server::web::{WebConfig, WebShare};
 use crate::http::state::ClientInfo;
@@ -76,9 +74,6 @@ pub struct AppState {
     /// Runtime state of the browser-facing pages and web download.
     web: Arc<WebState>,
 
-    /// State for application-internal endpoints.
-    internal: Option<Arc<InternalState>>,
-
     /// Maps client identifiers to nonces that have been received from remote.
     received_nonce_map: Arc<Mutex<LruCache<String, Vec<u8>>>>,
 
@@ -95,7 +90,6 @@ pub struct AppState {
 impl AppState {
     fn new(
         info: Arc<Mutex<ClientInfo>>,
-        internal_config: Option<InternalConfig>,
         v2_config: Option<ServerConfigV2>,
         web_config: WebConfig,
     ) -> Self {
@@ -109,12 +103,9 @@ impl AppState {
             })
         });
 
-        let internal = internal_config.map(|config| Arc::new(InternalState::new(config)));
-
         Self {
             info,
             web: Arc::new(WebState::from(web_config)),
-            internal,
             received_nonce_map: Arc::new(Mutex::new(LruCache::new(
                 NonZeroUsize::new(200).unwrap(),
             ))),
@@ -164,20 +155,26 @@ impl ServerHandle {
         let Ok(interfaces) = if_addrs::get_if_addrs() else {
             return Vec::new();
         };
-        let mut addresses: Vec<SocketAddr> = interfaces
+        let mut addresses: Vec<(bool, SocketAddr)> = interfaces
             .into_iter()
             .filter(|interface| !interface.is_loopback())
-            .filter_map(|interface| match interface.ip() {
-                IpAddr::V4(address) => Some(SocketAddr::new(address.into(), self.port)),
-                IpAddr::V6(address) if self.ipv6_bound && !address.is_unicast_link_local() => {
-                    Some(SocketAddr::new(address.into(), self.port))
-                }
-                IpAddr::V6(_) => None,
+            .filter_map(|interface| {
+                let virtual_interface = is_virtual_interface(&interface.name);
+                let address = match interface.ip() {
+                    IpAddr::V4(address) => SocketAddr::new(address.into(), self.port),
+                    IpAddr::V6(address) if self.ipv6_bound && !address.is_unicast_link_local() => {
+                        SocketAddr::new(address.into(), self.port)
+                    }
+                    IpAddr::V6(_) => return None,
+                };
+                Some((virtual_interface, address))
             })
             .collect();
+        // Physical interfaces first, so the first address is the one other
+        // devices most likely reach (not a container bridge or a VPN).
         addresses.sort();
-        addresses.dedup();
-        addresses
+        addresses.dedup_by_key(|(_, address)| *address);
+        addresses.into_iter().map(|(_, address)| address).collect()
     }
 
     /// Waits until the server task has terminated, the listeners are closed
@@ -205,6 +202,7 @@ impl ServerHandle {
         let mut slot = v2.session.lock().await;
         match slot.as_ref() {
             Some(SessionStateV2::Active(session)) if session.session_id == session_id => {
+                session.cancel.cancel();
                 *slot = None;
                 true
             }
@@ -218,7 +216,6 @@ pub async fn start_with_port(
     port: u16,
     tls_config: Option<TlsConfig>,
     info: ClientInfo,
-    internal_config: Option<InternalConfig>,
     v2_config: Option<ServerConfigV2>,
     web_config: WebConfig,
     stop_rx: oneshot::Receiver<()>,
@@ -229,7 +226,7 @@ pub async fn start_with_port(
 
     let ipv4_socket_addr = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port);
     let info = Arc::new(Mutex::new(info));
-    let state = AppState::new(info.clone(), internal_config, v2_config, web_config);
+    let state = AppState::new(info.clone(), v2_config, web_config);
 
     let ipv4_listener = tokio::net::TcpListener::bind(ipv4_socket_addr).await?;
     // With port 0, the IPv6 listener must reuse the port the IPv4 listener got.
@@ -688,8 +685,6 @@ async fn handle_request_inner(mut req: Request<Incoming>) -> Result<Response<Box
 
             v2::cancel(req, state, client_info).await
         }
-        // The versioned path is retained for compatibility, but this endpoint is internal.
-        (&Method::POST, "/api/localsend/v2/show") => internal::show(req, state).await,
         (&Method::POST, "/api/localsend/v3/nonce") => {
             Ok(v3::nonce_exchange(req.into_body(), state, client_info)
                 .await?
@@ -704,6 +699,53 @@ async fn handle_request_inner(mut req: Request<Incoming>) -> Result<Response<Box
             let mut res = Response::new(response::empty_body());
             *res.status_mut() = StatusCode::NOT_FOUND;
             Ok(res)
+        }
+    }
+}
+
+/// Interfaces of containers, virtual machines and VPNs, judged by their name
+/// (`docker0`, `br-1a2b`, `virbr0`, `veth12`, `tun0`, `wg0`, …).
+fn is_virtual_interface(name: &str) -> bool {
+    const PREFIXES: [&str; 16] = [
+        "docker",
+        "br-",
+        "virbr",
+        "veth",
+        "vmnet",
+        "vboxnet",
+        "lxc",
+        "lxd",
+        "podman",
+        "cni",
+        "flannel",
+        "tun",
+        "tap",
+        "wg",
+        "zt",
+        "tailscale",
+    ];
+    PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+}
+
+#[cfg(test)]
+mod interface_tests {
+    use super::is_virtual_interface;
+
+    #[test]
+    fn container_and_vpn_interfaces_are_virtual() {
+        for name in [
+            "docker0",
+            "br-1a2b3c",
+            "virbr0",
+            "veth9f2",
+            "tun0",
+            "wg0",
+            "tailscale0",
+        ] {
+            assert!(is_virtual_interface(name), "{name}");
+        }
+        for name in ["eth0", "enp34s0", "wlan0", "wlp3s0", "eno1"] {
+            assert!(!is_virtual_interface(name), "{name}");
         }
     }
 }
