@@ -2,7 +2,7 @@
 
 pkgname=localsend-gtk-git
 _pkgname=localsend-gtk
-pkgver=r2269.gf33995c
+pkgver=r2271.gb148d36
 pkgrel=1
 pkgdesc='Share files to nearby devices, GTK 4 rewrite of the LocalSend desktop app (git version)'
 arch=('x86_64' 'aarch64')
@@ -19,6 +19,8 @@ depends=(
 makedepends=('cargo' 'git')
 provides=("$_pkgname" 'localsend')
 conflicts=("$_pkgname" 'localsend')
+# ring's C and assembly objects do not link with makepkg's LTO flags.
+options=('!lto')
 source=("$_pkgname::git+$url.git")
 sha256sums=('SKIP')
 
