@@ -158,6 +158,8 @@ pub fn address_input(app: &Rc<App>) {
                 (true, None) => return,
                 (false, _) => text,
             };
+            // A typed port only becomes the value on Enter or focus loss.
+            port.update();
             if let Some(app) = app.upgrade() {
                 app.send_to_address(host, port.value() as u16, None);
             }
@@ -357,6 +359,7 @@ fn favorite_edit(app: &Rc<App>, parent: &gtk::Window, favorite: Option<Favorite>
             if host.is_empty() {
                 return;
             }
+            port.update();
             let alias = name.text().trim().to_string();
             let custom_alias = !alias.is_empty();
             {

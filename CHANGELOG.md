@@ -12,6 +12,8 @@ the signaling server are upstream's.
 - fix: the address a transfer reached a device on is preferred the next time; an address that failed is tried last
 - fix: a very long received message no longer freezes the window or the notification
 - fix: the size of a selected folder is computed once, not every time the Send tab refreshes
+- fix: autostart works when the program path contains `$`, `%` or a backtick
+- fix: a port typed into Manual sending or a favorite is used without pressing Enter first
 - fix(core): cancelling a session (by the receiving app or the sender) stops uploads that are still streaming; before, the file kept being written to the end
 - fix(core): list the addresses of physical network interfaces before those of Docker, VM bridges and VPNs, so the shown address and hashtag are the reachable ones
 - breaking: the Flutter app (Android, iOS, macOS, Windows and the former Linux build) is not part of this repository

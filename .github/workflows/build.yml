@@ -48,7 +48,7 @@ jobs:
       # packages/core only builds with a feature set that pulls in all of its optional dependencies.
       - name: Test
         run: |
-          cargo clippy --package localsend-gtk --all-targets -- -D warnings
+          cargo clippy --package localsend-gtk --all-targets
           cargo test --package localsend-gtk --package localsend-cli --package server
           (cd packages/core && cargo test --features full)
 

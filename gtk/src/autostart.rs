@@ -24,12 +24,9 @@ pub fn enable(hidden: bool) -> anyhow::Result<()> {
     let path = path().ok_or_else(|| anyhow::anyhow!("No home directory"))?;
     let exe = std::env::current_exe()?;
     // Quoted per the desktop entry spec, so paths with spaces work.
-    let exe = exe
-        .to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
+    let exe = quote_exec(&exe.to_string_lossy());
     let entry = format!(
-        "[Desktop Entry]\nType=Application\nName=LocalSend\nComment=LocalSend startup script\nIcon={}\nExec=\"{exe}\"{}\nStartupNotify=false\nTerminal=false\n",
+        "[Desktop Entry]\nType=Application\nName=LocalSend\nComment=LocalSend startup script\nIcon={}\nExec={exe}{}\nStartupNotify=false\nTerminal=false\n",
         crate::APP_ID,
         if hidden { " --hidden" } else { "" },
     );
@@ -40,6 +37,25 @@ pub fn enable(hidden: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// An `Exec` argument, quoted: inside the quotes `"`, `` ` ``, `$` and `\` are
+/// escaped with a backslash, and `%` is doubled because it starts a field code.
+fn quote_exec(arg: &str) -> String {
+    let mut quoted = String::with_capacity(arg.len() + 2);
+    quoted.push('"');
+    for c in arg.chars() {
+        match c {
+            '"' | '`' | '$' | '\\' => {
+                quoted.push('\\');
+                quoted.push(c);
+            }
+            '%' => quoted.push_str("%%"),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
 pub fn disable() -> anyhow::Result<()> {
     let Some(path) = path() else {
         return Ok(());
@@ -47,5 +63,19 @@ pub fn disable() -> anyhow::Result<()> {
     match std::fs::remove_file(&path) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quote_exec;
+
+    #[test]
+    fn exec_arguments_are_quoted() {
+        assert_eq!(quote_exec("/usr/bin/localsend"), "\"/usr/bin/localsend\"");
+        assert_eq!(
+            quote_exec("/opt/my apps/50% \"$x\"/localsend"),
+            "\"/opt/my apps/50%% \\\"\\$x\\\"/localsend\""
+        );
     }
 }
