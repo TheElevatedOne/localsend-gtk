@@ -10,6 +10,7 @@ url='https://github.com/TheElevatedOne/localsend-gtk'
 license=('Apache-2.0')
 depends=(
   'gcc-libs'
+  'gdk-pixbuf2'
   'glib2'
   'glibc'
   'graphene'
@@ -22,8 +23,7 @@ conflicts=("$_pkgname" 'localsend')
 options=('!debug' '!strip')
 # Release tags have no "v" prefix.
 source=("$url/releases/download/$pkgver/$_pkgname-$pkgver-linux-x86_64.tar.gz")
-# No release exists yet: run updpkgsums once the first one is published.
-sha256sums=('SKIP')
+sha256sums=('c3d659afdd5f24d417f284f7bf7d329e954703e758542f67c622b8718895e8b1')
 
 package() {
   cd "$_pkgname-$pkgver-linux-$CARCH"

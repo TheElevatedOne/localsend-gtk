@@ -1,6 +1,6 @@
 # LocalSend GTK
 
-![Static Badge](https://img.shields.io/badge/CLAUDE-VIBECODED?style=for-the-badge&logo=claude&label=VIBECODED&labelColor=%23333333&color=%23de7356)
+![Static Badge](https://img.shields.io/badge/CLAUDE-VIBECODED?style=for-the-badge&logo=claude&label=VIBECODED&labelColor=%23333333&color=%23de7356) [![AUR Version](https://img.shields.io/aur/version/localsend-gtk-bin?style=for-the-badge&logo=archlinux&label=localsend-gtk-bin)](https://aur.archlinux.org/packages/localsend-gtk-bin) [![AUR Version](https://img.shields.io/aur/version/localsend-gtk-git?style=for-the-badge&logo=archlinux&label=localsend-gtk-git)](https://aur.archlinux.org/packages/localsend-gtk-git)
 
 <p align="center"><img src="gtk/data/icons/hicolor/128x128/apps/org.localsend.localsend_app.png" alt="LocalSend icon" width="128"></p>
 
@@ -85,7 +85,7 @@ The packages are not on the AUR yet. The PKGBUILDs are in [aur/](aur):
 
 | Package | Builds |
 |---|---|
-| `localsend-gtk-bin` | The release tarball (once a release exists) |
+| `localsend-gtk-bin` | The release tarball |
 | `localsend-gtk-git` | The current `main` branch from source |
 
 ```sh
