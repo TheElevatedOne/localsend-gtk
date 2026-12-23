@@ -35,6 +35,7 @@ cargo clippy --package localsend-gtk --all-targets
 cargo test --package localsend-gtk
 cargo run --package localsend-gtk -- --self-test       # builds every page offscreen; exit 77 without a display
 cargo run --package localsend-gtk -- --screenshot send /tmp/send.png   # a page with sample data, no network
+packaging/update-translations.sh                       # translations and credits from upstream/main
 cargo test --features full                             # in packages/core — see "Core crate features" below
 cargo clippy --features full                           # in packages/core
 cargo check --package localsend-cli
@@ -53,8 +54,9 @@ GTK 4.10 or newer is required (gtk4-rs feature `v4_10`); CI (`.github/workflows/
 
 - `src/main.rs` — `gtk::Application` with `HANDLES_OPEN` (one instance per session; a second `localsend FILE…` hands the files to it), the `--hidden`, `--self-test` and `--screenshot` modes, and `load_startup` (settings, identity, favorites, history, one-time import of the Flutter app's `shared_preferences.json`).
 - `src/backend/` — everything on the tokio runtime (`backend::runtime()`). `Network` is an actor that owns the HTTP server and the discovery, so starts, restarts and stops never overlap; it restarts the discovery only when a discovery-relevant setting changed. `send.rs` is one outgoing transfer (prepare-upload with PIN retry, uploads, cancel). `files.rs` turns the selection into `FileDto`s (folders recursively, a single short text as a message).
-- `src/ui/` — all state lives on the GTK main thread in one `Rc<App>` (`ui/mod.rs`). The network side reports through a single `BackendEvent` channel that a `glib::spawn_future_local` loop drains; responder oneshots (`decision_tx`, `target_tx`) are answered from there. Pages are plain structs with `new(&Weak<App>)` and `refresh(&App)`; there is no widget subclassing.
+- `src/ui/` — all state lives on the GTK main thread in one `Rc<App>` (`ui/mod.rs`); the pages are in `Pages`, reached through `app.ui()`, and replaced as a whole when the language changes. `show_page` shows a tab or pushes a page on a back stack (`go_back`, Escape). The settings are one struct (`settings_page.rs`) with a category list and one stack page per category. The network side reports through a single `BackendEvent` channel that a `glib::spawn_future_local` loop drains; responder oneshots (`decision_tx`, `target_tx`) are answered from there. Pages are plain structs with `new(&Weak<App>)` and `refresh(&App)`; there is no widget subclassing.
 - Do not hold a `RefCell` borrow of `App` state across a call that refreshes a page: the refresh borrows the same state.
+- `data/verify-icons/` holds the upstream app's fingerprint alphabet (Material Icons, order in `alphabet.txt`); `util::verification` must stay identical to upstream's `fingerprintToIcons`, or the Verify page disagrees with the other apps.
 - Persistence: `$XDG_CONFIG_HOME/localsend/` — `settings.toml` (`config.rs`, every key has a serde default), `identity.pem` (`identity.rs`), `favorites.json` and `history.json` (`store.rs`). Offline mode (`--self-test`, `--screenshot`) uses a temporary directory and never writes the user's files.
 - Styling: `data/style.css`, loaded at application priority. Colors come only from the theme's named colors (`@theme_bg_color`, `@borders`, …); corners are square. The window is undecorated.
 - Tray: `ksni` (StatusNotifierItem over D-Bus); its menu sends `BackendEvent::Tray`.
@@ -88,7 +90,7 @@ One socket is bound per interface IPv4 address (`SO_REUSEPORT`/`SO_REUSEADDR` + 
 
 ### i18n
 
-The GTK app is English only; the Flutter app's Slang/Weblate translations went with it.
+`gtk/src/i18n.rs` reads the upstream app's Slang JSON files, embedded from `gtk/data/i18n/` (`tr("sendTab.title")`, `tr_args`, `tr_plural`, `tr_list`; `@:links`, `{params}`, English fallback per key). Use an upstream key whenever one fits. Strings only this app has go to `gtk/data/i18n/gtk-en.json` under `gtk.` and stay English. A unit test checks that every literal key passed to `tr*` exists. After merging upstream, run `packaging/update-translations.sh`: it copies the translation files and regenerates `gtk/src/ui/credits.rs` (the About page's credits); a new locale also needs an entry in `i18n::LOCALES`. Changing the language rebuilds all pages (`App::rebuild_pages`), so pages must not keep state that is not in `App`.
 
 ## Release notes
 

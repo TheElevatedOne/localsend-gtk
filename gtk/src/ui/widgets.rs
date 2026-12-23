@@ -128,7 +128,7 @@ pub fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
 pub fn page_header(title: &str) -> (gtk::Box, gtk::Button, gtk::Label) {
     let header = hbox(12);
     header.add_css_class("page-header");
-    let back = icon_button("go-previous-symbolic", "Back");
+    let back = icon_button("go-previous-symbolic", &crate::i18n::tr("gtk.back"));
     header.append(&back);
     let title = label_with(title, &["title-2"]);
     title.set_hexpand(true);
@@ -195,7 +195,7 @@ pub fn dialog_buttons(content: &gtk::Box, buttons: &[&gtk::Button]) {
 pub fn message(parent: &gtk::Window, title: &str, text: &str) {
     let (window, content) = dialog(parent, title);
     content.append(&label(text));
-    let close = gtk::Button::with_label("Close");
+    let close = gtk::Button::with_label(&crate::i18n::tr("general.close"));
     close.connect_clicked({
         let window = window.downgrade();
         move |_| {
@@ -218,7 +218,7 @@ pub fn confirm(
 ) {
     let (window, content) = dialog(parent, title);
     content.append(&label(text));
-    let cancel = gtk::Button::with_label("Cancel");
+    let cancel = gtk::Button::with_label(&crate::i18n::tr("general.cancel"));
     let confirm = gtk::Button::with_label(confirm_label);
     confirm.add_css_class("suggested-action");
     cancel.connect_clicked({
@@ -258,8 +258,8 @@ pub fn prompt(
     entry.set_text(initial);
     entry.set_activates_default(true);
     content.append(&entry);
-    let cancel = gtk::Button::with_label("Cancel");
-    let ok = gtk::Button::with_label("Confirm");
+    let cancel = gtk::Button::with_label(&crate::i18n::tr("general.cancel"));
+    let ok = gtk::Button::with_label(&crate::i18n::tr("general.confirm"));
     ok.add_css_class("suggested-action");
     cancel.connect_clicked({
         let window = window.downgrade();
@@ -291,4 +291,46 @@ pub fn prompt(
     window.present();
     entry.grab_focus();
     entry
+}
+
+/// A pushed page: a header with a back button above scrolled content.
+/// Returns the page, its header (for more buttons) and the content box.
+pub fn sub_page(app: &std::rc::Weak<super::App>, title: &str) -> (gtk::Box, gtk::Box, gtk::Box) {
+    let root = vbox(8);
+    root.add_css_class("page");
+    let (header, back, _) = page_header(title);
+    back.connect_clicked({
+        let app = app.clone();
+        move |_| {
+            if let Some(app) = app.upgrade() {
+                app.go_back();
+            }
+        }
+    });
+    root.append(&header);
+    let content = vbox(6);
+    root.append(&scrolled(&content));
+    (root, header, content)
+}
+
+/// A row of a panel that opens something: an icon, a title, a value and an
+/// arrow. Returns the button and the value label.
+pub fn nav_row(icon: &str, title: &str) -> (gtk::Button, gtk::Label) {
+    let content = hbox(12);
+    let image = gtk::Image::from_icon_name(icon);
+    image.set_pixel_size(20);
+    content.append(&image);
+    let title_label = label(title);
+    title_label.set_hexpand(true);
+    content.append(&title_label);
+    let value = label_with("", &["dim-label"]);
+    value.set_wrap(false);
+    value.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    content.append(&value);
+    content.append(&gtk::Image::from_icon_name("go-next-symbolic"));
+    let button = gtk::Button::new();
+    button.set_child(Some(&content));
+    button.add_css_class("nav-row");
+    button.update_property(&[gtk::accessible::Property::Label(title)]);
+    (button, value)
 }

@@ -1,16 +1,47 @@
-//! The Settings tab.
+//! The Settings tab: a list of categories, each on a page of its own, and
+//! the network interfaces page.
 
-use super::widgets::{self, label_with, row, section, switch_row};
+use super::widgets::{self, label, label_with, row, section, switch_row};
 use super::{App, Page, ServerState};
 use crate::autostart;
 use crate::config::{DeviceKind, QuickSave, Settings};
+use crate::i18n::{self, tr, tr_args};
 use crate::util;
 use gtk::gio;
+use gtk::glib;
 use gtk::prelude::*;
+use localsend::multicast::{DEFAULT_MULTICAST_GROUP, DEFAULT_PORT};
+use std::cell::RefCell;
+use std::net::IpAddr;
 use std::rc::Weak;
+
+/// The whitelist or the blacklist of the network interfaces page.
+struct PatternList {
+    check: gtk::CheckButton,
+    rows: gtk::Box,
+    add: gtk::Button,
+    entries: RefCell<Vec<gtk::Entry>>,
+    field: fn(&mut Settings) -> &mut Vec<String>,
+}
 
 pub struct SettingsPage {
     pub root: gtk::Box,
+    pub general: gtk::Box,
+    pub receive: gtk::Box,
+    pub send: gtk::Box,
+    pub network: gtk::Box,
+    pub other: gtk::Box,
+    pub interfaces: gtk::Box,
+
+    advanced: gtk::Switch,
+    /// Shown only with the advanced settings.
+    advanced_rows: Vec<gtk::Widget>,
+    restart_notices: Vec<gtk::Box>,
+    server_summary: gtk::Label,
+    receive_summary: gtk::Label,
+
+    language: gtk::DropDown,
+    window_size: gtk::Switch,
     tray_icon: gtk::Switch,
     minimize: gtk::Switch,
     autostart: gtk::Switch,
@@ -25,7 +56,6 @@ pub struct SettingsPage {
     link_auto_accept: gtk::Switch,
     receive_link_auto_accept: gtk::Switch,
     checksums: gtk::Switch,
-    restart_notice: gtk::Box,
     server_status: gtk::Label,
     server_start: gtk::Button,
     server_stop: gtk::Button,
@@ -33,11 +63,16 @@ pub struct SettingsPage {
     device_type: gtk::DropDown,
     device_model: gtk::Entry,
     port: gtk::SpinButton,
-    whitelist: gtk::Entry,
-    blacklist: gtk::Entry,
+    port_warning: gtk::Label,
+    filter: gtk::Label,
     timeout: gtk::SpinButton,
     https: gtk::Switch,
     multicast: gtk::Entry,
+    multicast_warning: gtk::Label,
+
+    preview: gtk::Box,
+    whitelist: PatternList,
+    blacklist: PatternList,
 }
 
 /// Runs `commit` with the entry's text on Enter and when the focus leaves it.
@@ -70,50 +105,296 @@ fn on_switch(switch: &gtk::Switch, app: &Weak<App>, apply: impl Fn(&App, bool) +
     });
 }
 
+fn on_click(button: &gtk::Button, app: &Weak<App>, run: impl Fn(&std::rc::Rc<App>) + 'static) {
+    button.connect_clicked({
+        let app = app.clone();
+        move |_| {
+            if let Some(app) = app.upgrade() {
+                run(&app);
+            }
+        }
+    });
+}
+
 /// Updates one setting when it changed.
 fn set<T: PartialEq>(app: &App, value: T, field: impl Fn(&mut Settings) -> &mut T) {
     if *field(&mut app.settings.borrow_mut()) == value {
         return;
     }
     app.update_settings(|settings| *field(settings) = value);
-    app.settings_page.refresh(app);
-    app.receive_page.refresh(app);
+    let ui = app.ui();
+    ui.settings_page.refresh(app);
+    ui.receive_page.refresh(app);
 }
 
-fn patterns(text: &str) -> Vec<String> {
-    text.split(',')
-        .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty())
-        .collect()
+/// A restart notice like the one of the upstream app's network section.
+fn restart_notice(app: &Weak<App>) -> gtk::Box {
+    let notice = widgets::hbox(8);
+    notice.add_css_class("notice");
+    let text = label(&tr("settingsTab.network.needRestart"));
+    text.set_hexpand(true);
+    notice.append(&text);
+    let restart = gtk::Button::with_label(&tr("general.restart"));
+    on_click(&restart, app, |app| app.start_network());
+    notice.append(&restart);
+    notice
+}
+
+/// The non-loopback network interfaces with their addresses.
+fn interfaces() -> Vec<(String, Vec<IpAddr>)> {
+    let mut result: Vec<(String, Vec<IpAddr>)> = Vec::new();
+    for interface in if_addrs::get_if_addrs().unwrap_or_default() {
+        if interface.is_loopback() {
+            continue;
+        }
+        match result.iter_mut().find(|(name, _)| *name == interface.name) {
+            Some((_, addresses)) => addresses.push(interface.ip()),
+            None => result.push((interface.name.clone(), vec![interface.ip()])),
+        }
+    }
+    result
+}
+
+impl PatternList {
+    fn new(
+        app: &Weak<App>,
+        title: &str,
+        field: fn(&mut Settings) -> &mut Vec<String>,
+    ) -> (gtk::Box, Self) {
+        let outer = widgets::vbox(6);
+        let check = gtk::CheckButton::with_label(title);
+        check.add_css_class("section-title");
+        outer.append(&check);
+        let rows = widgets::vbox(6);
+        outer.append(&rows);
+        let add = widgets::text_button("list-add-symbolic", &tr("general.add"));
+        add.set_halign(gtk::Align::Start);
+        outer.append(&add);
+
+        check.connect_toggled({
+            let app = app.clone();
+            move |check| {
+                let Some(app) = app.upgrade() else {
+                    return;
+                };
+                let enabled = !field(&mut app.settings.borrow_mut()).is_empty();
+                if check.is_active() == enabled {
+                    return;
+                }
+                let list = match check.is_active() {
+                    true => vec![String::new()],
+                    false => Vec::new(),
+                };
+                set(&app, list, field);
+            }
+        });
+        on_click(&add, app, move |app| {
+            let mut list = field(&mut app.settings.borrow_mut()).clone();
+            list.push(String::new());
+            set(app, list, field);
+        });
+        (
+            outer,
+            Self {
+                check,
+                rows,
+                add,
+                entries: RefCell::new(Vec::new()),
+                field,
+            },
+        )
+    }
+
+    fn refresh(&self, app: &App) {
+        let field = self.field;
+        let list = field(&mut app.settings.borrow_mut()).clone();
+        if self.check.is_active() == list.is_empty() {
+            self.check.set_active(!list.is_empty());
+        }
+        self.add.set_visible(!list.is_empty());
+        if self.entries.borrow().len() == list.len() {
+            for (entry, pattern) in self.entries.borrow().iter().zip(&list) {
+                if !entry.has_focus() && entry.text() != pattern.as_str() {
+                    entry.set_text(pattern);
+                }
+            }
+            return;
+        }
+        widgets::clear(&self.rows);
+        let mut entries = Vec::new();
+        for (index, pattern) in list.iter().enumerate() {
+            let line = widgets::hbox(6);
+            let entry = gtk::Entry::new();
+            entry.set_text(pattern);
+            entry.set_hexpand(true);
+            entry.set_placeholder_text(Some(&format!("{}: 192.168.1.*", tr("general.example"))));
+            on_commit(&entry, {
+                let app = app.weak();
+                move |text| {
+                    let Some(app) = app.upgrade() else {
+                        return;
+                    };
+                    let mut list = field(&mut app.settings.borrow_mut()).clone();
+                    if let Some(slot) = list.get_mut(index) {
+                        *slot = text.trim().to_string();
+                        set(&app, list, field);
+                    }
+                }
+            });
+            line.append(&entry);
+            let delete = widgets::icon_button("user-trash-symbolic", &tr("general.delete"));
+            on_click(&delete, &app.weak(), move |app| {
+                let mut list = field(&mut app.settings.borrow_mut()).clone();
+                if index < list.len() {
+                    list.remove(index);
+                    // The rows are rebuilt outside this button's own handler.
+                    let weak = app.weak();
+                    glib::idle_add_local_once(move || {
+                        if let Some(app) = weak.upgrade() {
+                            set(&app, list, field);
+                        }
+                    });
+                }
+            });
+            line.append(&delete);
+            self.rows.append(&line);
+            entries.push(entry);
+        }
+        *self.entries.borrow_mut() = entries;
+    }
 }
 
 impl SettingsPage {
     pub fn new(app: &Weak<App>, settings: &Settings) -> Self {
+        let mut advanced_rows: Vec<gtk::Widget> = Vec::new();
+        let mut restart_notices = Vec::new();
+
+        // ----- the categories ----------------------------------------------
         let content = widgets::vbox(6);
         content.add_css_class("page");
-        content.append(&label_with("Settings", &["title-3"]));
+        content.append(&label_with(&tr("settingsTab.title"), &["title-3"]));
+        let notice = restart_notice(app);
+        content.append(&notice);
+        restart_notices.push(notice);
+        let categories = widgets::vbox(0);
+        categories.add_css_class("panel");
+        let category = |icon: &str, title: &str, page: Page| {
+            let (button, value) = widgets::nav_row(icon, title);
+            on_click(&button, app, move |app| app.show_page(page));
+            categories.append(&button);
+            (button, value)
+        };
+        category(
+            "preferences-system-symbolic",
+            &tr("settingsTab.general.title"),
+            Page::SettingsGeneral,
+        );
+        let (_, receive_summary) = category(
+            "folder-download-symbolic",
+            &tr("settingsTab.receive.title"),
+            Page::SettingsReceive,
+        );
+        let (send_category, _) = category(
+            "document-send-symbolic",
+            &tr("settingsTab.send.title"),
+            Page::SettingsSend,
+        );
+        advanced_rows.push(send_category.upcast());
+        let (_, server_summary) = category(
+            "network-wired-symbolic",
+            &tr("settingsTab.network.title"),
+            Page::SettingsNetwork,
+        );
+        category(
+            "help-about-symbolic",
+            &tr("settingsTab.other.title"),
+            Page::SettingsOther,
+        );
+        content.append(&categories);
+        let options = widgets::vbox(0);
+        options.add_css_class("panel");
+        options.set_margin_top(12);
+        let (advanced_row, advanced) =
+            switch_row(&tr("settingsTab.advancedSettings"), None, settings.advanced);
+        options.append(&advanced_row);
+        content.append(&options);
+        on_switch(&advanced, app, |app, active| {
+            set(app, active, |s| &mut s.advanced)
+        });
+        let root = widgets::vbox(0);
+        root.append(&widgets::scrolled(&content));
 
-        // General
-        let (general, panel) = section("General");
-        let (tray_row, tray_icon) = switch_row("Show tray icon", None, settings.show_tray_icon);
+        // ----- General -----------------------------------------------------
+        let (general, _, content) = widgets::sub_page(app, &tr("settingsTab.general.title"));
+        let (outer, panel) = section(&tr("settingsTab.general.title"));
+        content.append(&outer);
+
+        let mut names = vec![tr("settingsTab.general.languageOptions.system")];
+        names.extend(i18n::LOCALES.iter().map(|(_, name)| name.to_string()));
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let language = gtk::DropDown::from_strings(&names);
+        panel.append(&row(&tr("settingsTab.general.language"), None, &language));
+        language.connect_selected_notify({
+            let app = app.clone();
+            move |dropdown| {
+                let Some(app) = app.upgrade() else {
+                    return;
+                };
+                let code = (dropdown.selected() as usize)
+                    .checked_sub(1)
+                    .and_then(|index| i18n::LOCALES.get(index))
+                    .map(|(code, _)| code.to_string());
+                if app.settings.borrow().locale == code {
+                    return;
+                }
+                app.update_settings(|settings| settings.locale = code);
+                // The pages are replaced, this dropdown included: not from
+                // within its own signal.
+                let weak = app.weak();
+                glib::idle_add_local_once(move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.rebuild_pages();
+                    }
+                });
+            }
+        });
+
+        let (window_row, window_size) = switch_row(
+            &tr("settingsTab.general.saveWindowPlacement"),
+            None,
+            settings.save_window_size,
+        );
+        panel.append(&window_row);
+        advanced_rows.push(window_row.upcast());
+        on_switch(&window_size, app, |app, active| {
+            set(app, active, |s| &mut s.save_window_size)
+        });
+
+        let (tray_row, tray_icon) = switch_row(
+            &tr("gtk.settings.showTrayIcon"),
+            None,
+            settings.show_tray_icon,
+        );
         panel.append(&tray_row);
         let (minimize_row, minimize) = switch_row(
-            "Minimize to the tray when closing",
+            &tr("settingsTab.general.minimizeToTray"),
             None,
             settings.minimize_to_tray,
         );
         panel.append(&minimize_row);
         let autostart_state = autostart::state();
-        let (autostart_row, autostart) =
-            switch_row("Autostart after login", None, autostart_state.is_some());
+        let (autostart_row, autostart) = switch_row(
+            &tr("settingsTab.general.launchAtStartup"),
+            None,
+            autostart_state.is_some(),
+        );
         panel.append(&autostart_row);
         let (hidden_row, hidden) = switch_row(
-            "Autostart: Start hidden",
-            Some("Start in the tray"),
+            &tr("settingsTab.general.launchMinimized"),
+            None,
             autostart_state == Some(true),
         );
         panel.append(&hidden_row);
-        content.append(&general);
 
         on_switch(&tray_icon, app, |app, active| {
             set(app, active, |s| &mut s.show_tray_icon);
@@ -122,35 +403,48 @@ impl SettingsPage {
         on_switch(&minimize, app, |app, active| {
             set(app, active, |s| &mut s.minimize_to_tray)
         });
-        on_switch(&autostart, app, |app, active| {
+        let autostart_failed = |app: &App, err: anyhow::Error| {
+            app.toast(&format!(
+                "{}: {err:#}",
+                tr("settingsTab.general.launchAtStartup")
+            ));
+        };
+        on_switch(&autostart, app, move |app, active| {
             if (autostart::state().is_some()) == active {
                 return;
             }
-            let hidden = app.settings_page.hidden.is_active();
+            let ui = app.ui();
+            let hidden = ui.settings_page.hidden.is_active();
             let result = if active {
                 autostart::enable(hidden)
             } else {
                 autostart::disable()
             };
             if let Err(err) = result {
-                app.toast(&format!("Autostart: {err:#}"));
+                autostart_failed(app, err);
             }
-            app.settings_page.refresh(app);
+            ui.settings_page.refresh(app);
         });
-        on_switch(&hidden, app, |app, active| {
+        on_switch(&hidden, app, move |app, active| {
             if autostart::state().is_some_and(|hidden| hidden != active)
                 && let Err(err) = autostart::enable(active)
             {
-                app.toast(&format!("Autostart: {err:#}"));
+                autostart_failed(app, err);
             }
         });
 
-        // Receive
-        let (receive, panel) = section("Receive");
-        let quick_save = gtk::DropDown::from_strings(&["Off", "Favorites", "On"]);
+        // ----- Receive -----------------------------------------------------
+        let (receive, _, content) = widgets::sub_page(app, &tr("settingsTab.receive.title"));
+        let (outer, panel) = section(&tr("settingsTab.receive.title"));
+        content.append(&outer);
+        let quick_save = gtk::DropDown::from_strings(&[
+            &tr("receiveTab.quickSave.off"),
+            &tr("receiveTab.quickSave.favorites"),
+            &tr("receiveTab.quickSave.on"),
+        ]);
         panel.append(&row(
-            "Quick Save",
-            Some("Accept requests without asking"),
+            &tr("settingsTab.receive.quickSave"),
+            None,
             &quick_save,
         ));
         quick_save.connect_selected_notify({
@@ -162,7 +456,7 @@ impl SettingsPage {
                         2 => QuickSave::On,
                         _ => QuickSave::Off,
                     };
-                    set(&app, mode, |s| &mut s.quick_save);
+                    app.set_quick_save(mode);
                 }
             }
         });
@@ -172,13 +466,11 @@ impl SettingsPage {
         pin_label.set_wrap(false);
         pin_box.append(&pin_label);
         let pin = gtk::Switch::new();
-        pin.update_property(&[gtk::accessible::Property::Label("Require PIN")]);
+        pin.update_property(&[gtk::accessible::Property::Label(&tr(
+            "settingsTab.receive.requirePin",
+        ))]);
         pin_box.append(&pin);
-        panel.append(&row(
-            "Require PIN",
-            Some("Senders have to enter it"),
-            &pin_box,
-        ));
+        panel.append(&row(&tr("settingsTab.receive.requirePin"), None, &pin_box));
         pin.connect_active_notify({
             let app = app.clone();
             move |switch| {
@@ -195,19 +487,24 @@ impl SettingsPage {
                     return;
                 }
                 let weak = app.weak();
-                let entry =
-                    widgets::prompt(app.window.upcast_ref(), "Enter PIN", None, "", move |pin| {
+                let entry = widgets::prompt(
+                    app.window.upcast_ref(),
+                    &tr("dialogs.pin.title"),
+                    None,
+                    "",
+                    move |pin| {
                         if let Some(app) = weak.upgrade() {
                             set(&app, pin.trim().to_string(), |s| &mut s.receive_pin);
                             app.apply_receive_settings();
                         }
-                    });
+                    },
+                );
                 // Closing without a PIN leaves the switch off.
                 if let Some(window) = entry.root().and_downcast::<gtk::Window>() {
                     let weak = app.weak();
                     window.connect_destroy(move |_| {
                         if let Some(app) = weak.upgrade() {
-                            app.settings_page.refresh(&app);
+                            app.ui().settings_page.refresh(&app);
                         }
                     });
                 }
@@ -220,64 +517,63 @@ impl SettingsPage {
         destination.set_ellipsize(gtk::pango::EllipsizeMode::Start);
         destination.set_max_width_chars(36);
         destination_box.append(&destination);
-        let choose = widgets::icon_button("folder-open-symbolic", "Choose folder");
-        choose.connect_clicked({
-            let app = app.clone();
-            move |_| {
-                let Some(app) = app.upgrade() else {
-                    return;
-                };
-                let dialog = gtk::FileDialog::builder()
-                    .title("Save to folder")
-                    .modal(true)
-                    .build();
-                dialog.set_initial_folder(Some(&gio::File::for_path(
-                    app.settings.borrow().destination_dir(),
-                )));
-                let weak = app.weak();
-                dialog.select_folder(Some(&app.window), gio::Cancellable::NONE, move |result| {
-                    if let (Some(app), Ok(folder)) = (weak.upgrade(), result)
-                        && let Some(path) = folder.path()
-                    {
-                        set(&app, Some(path), |s| &mut s.destination);
-                    }
-                });
-            }
+        let choose = widgets::icon_button(
+            "folder-open-symbolic",
+            &tr("settingsTab.receive.destination"),
+        );
+        on_click(&choose, app, |app| {
+            let dialog = gtk::FileDialog::builder()
+                .title(tr("settingsTab.receive.destination"))
+                .modal(true)
+                .build();
+            dialog.set_initial_folder(Some(&gio::File::for_path(
+                app.settings.borrow().destination_dir(),
+            )));
+            let weak = app.weak();
+            dialog.select_folder(Some(&app.window), gio::Cancellable::NONE, move |result| {
+                if let (Some(app), Ok(folder)) = (weak.upgrade(), result)
+                    && let Some(path) = folder.path()
+                {
+                    set(&app, Some(path), |s| &mut s.destination);
+                }
+            });
         });
         destination_box.append(&choose);
-        let reset = widgets::icon_button("edit-undo-symbolic", "Use the Downloads folder");
-        reset.connect_clicked({
-            let app = app.clone();
-            move |_| {
-                if let Some(app) = app.upgrade() {
-                    set(&app, None, |s| &mut s.destination);
-                }
-            }
-        });
+        let reset = widgets::icon_button("edit-undo-symbolic", &tr("gtk.settings.useDownloads"));
+        on_click(&reset, app, |app| set(app, None, |s| &mut s.destination));
         destination_box.append(&reset);
-        panel.append(&row("Save to folder", None, &destination_box));
+        panel.append(&row(
+            &tr("settingsTab.receive.destination"),
+            None,
+            &destination_box,
+        ));
 
-        let (history_row, history) = switch_row("Save to history", None, settings.save_to_history);
-        panel.append(&history_row);
         let (finish_row, auto_finish) = switch_row(
-            "Auto Finish",
-            Some("Close the progress page after a transfer"),
+            &tr("settingsTab.receive.autoFinish"),
+            None,
             settings.auto_finish,
         );
         panel.append(&finish_row);
+        let (history_row, history) = switch_row(
+            &tr("settingsTab.receive.saveToHistory"),
+            None,
+            settings.save_to_history,
+        );
+        panel.append(&history_row);
         let (verify_row, verify) = switch_row(
-            "Verify checksums when receiving files",
+            &tr("settingsTab.receive.verifyChecksums"),
             None,
             settings.verify_checksums,
         );
         panel.append(&verify_row);
+        advanced_rows.push(verify_row.upcast());
         let (receive_link_row, receive_link_auto_accept) = switch_row(
-            "Automatically accept requests in \"Receive via link\" mode",
+            &tr("gtk.settings.receiveViaLinkAutoAccept"),
             None,
             settings.receive_via_link_auto_accept,
         );
         panel.append(&receive_link_row);
-        content.append(&receive);
+        advanced_rows.push(receive_link_row.upcast());
         on_switch(&history, app, |app, active| {
             set(app, active, |s| &mut s.save_to_history)
         });
@@ -292,21 +588,22 @@ impl SettingsPage {
             set(app, active, |s| &mut s.receive_via_link_auto_accept)
         });
 
-        // Send
-        let (send, panel) = section("Send");
+        // ----- Send --------------------------------------------------------
+        let (send, _, content) = widgets::sub_page(app, &tr("settingsTab.send.title"));
+        let (outer, panel) = section(&tr("settingsTab.send.title"));
+        content.append(&outer);
         let (link_row, link_auto_accept) = switch_row(
-            "Automatically accept requests in \"Share via link\" mode",
+            &tr("settingsTab.send.shareViaLinkAutoAccept"),
             None,
             settings.share_via_link_auto_accept,
         );
         panel.append(&link_row);
         let (checksum_row, checksums) = switch_row(
-            "Create checksums when sending files",
+            &tr("settingsTab.send.createChecksums"),
             None,
             settings.create_checksums,
         );
         panel.append(&checksum_row);
-        content.append(&send);
         on_switch(&link_auto_accept, app, |app, active| {
             set(app, active, |s| &mut s.share_via_link_auto_accept)
         });
@@ -314,77 +611,50 @@ impl SettingsPage {
             set(app, active, |s| &mut s.create_checksums)
         });
 
-        // Network
-        let (network, panel) = section("Network");
-        let restart_notice = widgets::hbox(8);
-        restart_notice.add_css_class("notice");
-        let notice_text = widgets::label("Restart the server to apply the settings!");
-        notice_text.set_hexpand(true);
-        restart_notice.append(&notice_text);
-        let restart = gtk::Button::with_label("Restart");
-        restart.connect_clicked({
-            let app = app.clone();
-            move |_| {
-                if let Some(app) = app.upgrade() {
-                    app.start_network();
-                }
-            }
-        });
-        restart_notice.append(&restart);
-        network.insert_child_after(&restart_notice, network.first_child().as_ref());
+        // ----- Network -----------------------------------------------------
+        let (network, _, content) = widgets::sub_page(app, &tr("settingsTab.network.title"));
+        let notice = restart_notice(app);
+        content.append(&notice);
+        restart_notices.push(notice);
+        let (outer, panel) = section(&tr("settingsTab.network.title"));
+        content.append(&outer);
 
         let server_box = widgets::hbox(6);
         let server_status = label_with("", &["dim-label"]);
         server_box.append(&server_status);
-        let server_start = widgets::icon_button("media-playback-start-symbolic", "Start");
-        server_start.connect_clicked({
-            let app = app.clone();
-            move |_| {
-                if let Some(app) = app.upgrade() {
-                    app.start_network();
-                }
-            }
-        });
+        let server_start =
+            widgets::icon_button("media-playback-start-symbolic", &tr("general.start"));
+        on_click(&server_start, app, |app| app.start_network());
         server_box.append(&server_start);
-        let server_stop = widgets::icon_button("media-playback-stop-symbolic", "Stop");
-        server_stop.connect_clicked({
-            let app = app.clone();
-            move |_| {
-                if let Some(app) = app.upgrade() {
-                    app.stop_network();
-                }
-            }
-        });
+        let server_stop = widgets::icon_button("media-playback-stop-symbolic", &tr("general.stop"));
+        on_click(&server_stop, app, |app| app.stop_network());
         server_box.append(&server_stop);
-        panel.append(&row("Server", None, &server_box));
+        panel.append(&row(&tr("settingsTab.network.server"), None, &server_box));
 
         let alias_box = widgets::hbox(6);
         let alias = gtk::Entry::new();
-        alias.update_property(&[gtk::accessible::Property::Label("Device name")]);
+        alias.update_property(&[gtk::accessible::Property::Label(&tr(
+            "settingsTab.network.alias",
+        ))]);
         alias.set_width_chars(22);
         alias_box.append(&alias);
-        let random =
-            widgets::icon_button("media-playlist-shuffle-symbolic", "Generate random alias");
-        random.connect_clicked({
-            let app = app.clone();
-            move |_| {
-                if let Some(app) = app.upgrade() {
-                    set(&app, util::random_alias(), |s| &mut s.alias);
-                }
-            }
+        let random = widgets::icon_button(
+            "media-playlist-shuffle-symbolic",
+            &tr("settingsTab.network.generateRandomAlias"),
+        );
+        on_click(&random, app, |app| {
+            set(app, util::random_alias(), |s| &mut s.alias)
         });
         alias_box.append(&random);
-        let system = widgets::icon_button("computer-symbolic", "Use system name");
-        system.connect_clicked({
-            let app = app.clone();
-            move |_| {
-                if let Some(app) = app.upgrade() {
-                    set(&app, util::host_name(), |s| &mut s.alias);
-                }
-            }
+        let system = widgets::icon_button(
+            "computer-symbolic",
+            &tr("settingsTab.network.useSystemName"),
+        );
+        on_click(&system, app, |app| {
+            set(app, util::host_name(), |s| &mut s.alias)
         });
         alias_box.append(&system);
-        panel.append(&row("Device name", None, &alias_box));
+        panel.append(&row(&tr("settingsTab.network.alias"), None, &alias_box));
         on_commit(&alias, {
             let app = app.clone();
             move |text| {
@@ -399,7 +669,9 @@ impl SettingsPage {
 
         let labels: Vec<&str> = DeviceKind::ALL.iter().map(|kind| kind.label()).collect();
         let device_type = gtk::DropDown::from_strings(&labels);
-        panel.append(&row("Device type", None, &device_type));
+        let type_row = row(&tr("settingsTab.network.deviceType"), None, &device_type);
+        panel.append(&type_row);
+        advanced_rows.push(type_row.upcast());
         device_type.connect_selected_notify({
             let app = app.clone();
             move |dropdown| {
@@ -413,7 +685,9 @@ impl SettingsPage {
         });
         let device_model = gtk::Entry::new();
         device_model.set_width_chars(22);
-        panel.append(&row("Device model", None, &device_model));
+        let model_row = row(&tr("settingsTab.network.deviceModel"), None, &device_model);
+        panel.append(&model_row);
+        advanced_rows.push(model_row.upcast());
         on_commit(&device_model, {
             let app = app.clone();
             move |text| {
@@ -424,11 +698,9 @@ impl SettingsPage {
         });
 
         let port = gtk::SpinButton::with_range(1.0, 65535.0, 1.0);
-        panel.append(&row(
-            "Port",
-            Some("Other devices might not find this one on a port other than 53317."),
-            &port,
-        ));
+        let port_row = row(&tr("settingsTab.network.port"), None, &port);
+        panel.append(&port_row);
+        advanced_rows.push(port_row.upcast());
         port.connect_value_changed({
             let app = app.clone();
             move |spin| {
@@ -438,41 +710,24 @@ impl SettingsPage {
             }
         });
 
-        let whitelist = gtk::Entry::new();
-        whitelist.set_placeholder_text(Some("All"));
-        whitelist.set_width_chars(22);
-        panel.append(&row(
-            "Network: only these",
-            Some("Interface addresses, comma separated, * matches a number (192.168.1.*)"),
-            &whitelist,
-        ));
-        on_commit(&whitelist, {
-            let app = app.clone();
-            move |text| {
-                if let Some(app) = app.upgrade() {
-                    set(&app, patterns(&text), |s| &mut s.network_whitelist);
-                }
-            }
-        });
-        let blacklist = gtk::Entry::new();
-        blacklist.set_placeholder_text(Some("None"));
-        blacklist.set_width_chars(22);
-        panel.append(&row("Network: never these", None, &blacklist));
-        on_commit(&blacklist, {
-            let app = app.clone();
-            move |text| {
-                if let Some(app) = app.upgrade() {
-                    set(&app, patterns(&text), |s| &mut s.network_blacklist);
-                }
-            }
-        });
+        let filter_box = widgets::hbox(8);
+        let filter = label_with("", &["dim-label"]);
+        filter_box.append(&filter);
+        let edit = widgets::icon_button("document-edit-symbolic", &tr("general.edit"));
+        on_click(&edit, app, |app| app.show_page(Page::Interfaces));
+        filter_box.append(&edit);
+        let filter_row = row(&tr("settingsTab.network.network"), None, &filter_box);
+        panel.append(&filter_row);
+        advanced_rows.push(filter_row.upcast());
 
         let timeout = gtk::SpinButton::with_range(100.0, 10_000.0, 100.0);
-        panel.append(&row(
-            "Discovery Timeout",
-            Some("Milliseconds per address of a scan"),
+        let timeout_row = row(
+            &tr("settingsTab.network.discoveryTimeout"),
+            Some(&tr("gtk.settings.milliseconds")),
             &timeout,
-        ));
+        );
+        panel.append(&timeout_row);
+        advanced_rows.push(timeout_row.upcast());
         timeout.connect_value_changed({
             let app = app.clone();
             move |spin| {
@@ -482,12 +737,10 @@ impl SettingsPage {
             }
         });
 
-        let (https_row, https) = switch_row(
-            "Encryption",
-            Some("HTTPS with this device's certificate"),
-            settings.https,
-        );
+        let (https_row, https) =
+            switch_row(&tr("settingsTab.network.encryption"), None, settings.https);
         panel.append(&https_row);
+        advanced_rows.push(https_row.upcast());
         on_switch(&https, app, |app, active| {
             if app.settings.borrow().https == active {
                 return;
@@ -496,19 +749,17 @@ impl SettingsPage {
             if !active {
                 widgets::message(
                     app.window.upcast_ref(),
-                    "Encryption disabled",
-                    "Communication now takes place via the unencrypted HTTP protocol. To use HTTPS protocol, enable encryption again.",
+                    &tr("dialogs.encryptionDisabledNotice.title"),
+                    &tr("dialogs.encryptionDisabledNotice.content"),
                 );
             }
         });
 
         let multicast = gtk::Entry::new();
         multicast.set_width_chars(22);
-        panel.append(&row(
-            "Multicast address",
-            Some("Other devices might not find this one with an address other than 224.0.0.167."),
-            &multicast,
-        ));
+        let multicast_row = row(&tr("settingsTab.network.multicastGroup"), None, &multicast);
+        panel.append(&multicast_row);
+        advanced_rows.push(multicast_row.upcast());
         on_commit(&multicast, {
             let app = app.clone();
             move |text| {
@@ -522,42 +773,108 @@ impl SettingsPage {
                 {
                     set(&app, text, |s| &mut s.multicast_group);
                 } else {
-                    app.toast("Not an IPv4 multicast address");
-                    app.settings_page.refresh(&app);
+                    app.toast(&tr("gtk.settings.invalidMulticast"));
+                    app.ui().settings_page.refresh(&app);
                 }
             }
         });
-        content.append(&network);
 
-        // Other
-        let (other, panel) = section("Other");
-        let about = widgets::text_button("help-about-symbolic", "About LocalSend");
-        about.connect_clicked({
-            let app = app.clone();
-            move |_| {
-                if let Some(app) = app.upgrade() {
-                    app.show_page(Page::About);
-                }
-            }
-        });
-        panel.append(&row("About", None, &about));
-        let folder = widgets::text_button("folder-symbolic", "Open");
-        folder.connect_clicked({
-            let app = app.clone();
-            move |_| {
-                if let Some(app) = app.upgrade() {
-                    let uri = gio::File::for_path(&app.dir).uri();
-                    app.open_uri(&uri);
-                }
-            }
-        });
-        panel.append(&row("Settings folder", None, &folder));
-        content.append(&other);
+        let port_warning = label_with(
+            &tr_args(
+                "settingsTab.network.portWarning",
+                &[("defaultPort", &DEFAULT_PORT.to_string())],
+            ),
+            &["error-text", "caption"],
+        );
+        content.append(&port_warning);
+        let multicast_warning = label_with(
+            &tr_args(
+                "settingsTab.network.multicastGroupWarning",
+                &[("defaultMulticast", &DEFAULT_MULTICAST_GROUP.to_string())],
+            ),
+            &["error-text", "caption"],
+        );
+        content.append(&multicast_warning);
 
-        let root = widgets::vbox(0);
-        root.append(&widgets::scrolled(&content));
+        // ----- Other -------------------------------------------------------
+        let (other, _, content) = widgets::sub_page(app, &tr("settingsTab.other.title"));
+        let (outer, panel) = section(&tr("settingsTab.other.title"));
+        content.append(&outer);
+        let open_button = |icon: &str| widgets::text_button(icon, &tr("general.open"));
+        let about = open_button("help-about-symbolic");
+        on_click(&about, app, |app| app.show_page(Page::About));
+        panel.append(&row(&tr("aboutPage.title"), None, &about));
+        let donate =
+            widgets::text_button("emblem-favorite-symbolic", &tr("settingsTab.other.donate"));
+        on_click(&donate, app, |app| {
+            app.open_uri("https://github.com/sponsors/Tienisto")
+        });
+        panel.append(&row(&tr("settingsTab.other.support"), None, &donate));
+        let privacy = open_button("web-browser-symbolic");
+        on_click(&privacy, app, |app| {
+            app.open_uri("https://localsend.org/privacy")
+        });
+        panel.append(&row(&tr("settingsTab.other.privacyPolicy"), None, &privacy));
+        let changelog = open_button("text-x-generic-symbolic");
+        on_click(&changelog, app, |app| app.show_page(Page::Changelog));
+        panel.append(&row(&tr("changelogPage.title"), None, &changelog));
+        let folder = open_button("folder-symbolic");
+        on_click(&folder, app, |app| {
+            let uri = gio::File::for_path(&app.dir).uri();
+            app.open_uri(&uri);
+        });
+        let folder_row = row(&tr("gtk.settings.settingsFolder"), None, &folder);
+        panel.append(&folder_row);
+        advanced_rows.push(folder_row.upcast());
+        let debug = open_button("utilities-terminal-symbolic");
+        on_click(&debug, app, |app| app.show_page(Page::Debug));
+        let debug_row = row(&tr("gtk.settings.debugging"), None, &debug);
+        panel.append(&debug_row);
+        advanced_rows.push(debug_row.upcast());
+
+        // ----- Network interfaces ------------------------------------------
+        let (interfaces, _, content) = widgets::sub_page(app, &tr("networkInterfacesPage.title"));
+        let notice = restart_notice(app);
+        content.append(&notice);
+        restart_notices.push(notice);
+        content.append(&label(&tr("networkInterfacesPage.info")));
+        content.append(&label_with(
+            &tr("networkInterfacesPage.preview"),
+            &["section-title"],
+        ));
+        let preview = widgets::hbox(8);
+        let preview_scroll = gtk::ScrolledWindow::new();
+        preview_scroll.set_vscrollbar_policy(gtk::PolicyType::Never);
+        preview_scroll.set_child(Some(&preview));
+        content.append(&preview_scroll);
+        let (whitelist_box, whitelist) =
+            PatternList::new(app, &tr("networkInterfacesPage.whitelist"), |s| {
+                &mut s.network_whitelist
+            });
+        whitelist_box.set_margin_top(12);
+        content.append(&whitelist_box);
+        let (blacklist_box, blacklist) =
+            PatternList::new(app, &tr("networkInterfacesPage.blacklist"), |s| {
+                &mut s.network_blacklist
+            });
+        blacklist_box.set_margin_top(12);
+        content.append(&blacklist_box);
+
         Self {
             root,
+            general,
+            receive,
+            send,
+            network,
+            other,
+            interfaces,
+            advanced,
+            advanced_rows,
+            restart_notices,
+            server_summary,
+            receive_summary,
+            language,
+            window_size,
             tray_icon,
             minimize,
             autostart,
@@ -572,7 +889,6 @@ impl SettingsPage {
             link_auto_accept,
             receive_link_auto_accept,
             checksums,
-            restart_notice,
             server_status,
             server_start,
             server_stop,
@@ -580,11 +896,15 @@ impl SettingsPage {
             device_type,
             device_model,
             port,
-            whitelist,
-            blacklist,
+            port_warning,
+            filter,
             timeout,
             https,
             multicast,
+            multicast_warning,
+            preview,
+            whitelist,
+            blacklist,
         }
     }
 
@@ -600,6 +920,19 @@ impl SettingsPage {
                 entry.set_text(value);
             }
         };
+        set_switch(&self.advanced, settings.advanced);
+        for row in &self.advanced_rows {
+            row.set_visible(settings.advanced);
+        }
+        let language = settings
+            .locale
+            .as_deref()
+            .and_then(|code| i18n::LOCALES.iter().position(|(known, _)| *known == code))
+            .map_or(0, |index| index as u32 + 1);
+        if self.language.selected() != language {
+            self.language.set_selected(language);
+        }
+        set_switch(&self.window_size, settings.save_window_size);
         set_switch(&self.tray_icon, settings.show_tray_icon);
         set_switch(&self.minimize, settings.minimize_to_tray);
         self.minimize.set_sensitive(settings.show_tray_icon);
@@ -622,10 +955,16 @@ impl SettingsPage {
         set_switch(&self.pin, pin.is_some());
         self.pin_label
             .set_text(&pin.map(|pin| format!("PIN: {pin}")).unwrap_or_default());
-        self.destination.set_text(&match &settings.destination {
+        let destination = match &settings.destination {
             Some(path) => path.display().to_string(),
-            None => format!("{} (Downloads)", settings.destination_dir().display()),
-        });
+            None => format!(
+                "{} {}",
+                settings.destination_dir().display(),
+                tr("settingsTab.receive.downloads")
+            ),
+        };
+        self.destination.set_text(&destination);
+        self.receive_summary.set_text(&destination);
         set_switch(&self.history, settings.save_to_history);
         set_switch(&self.auto_finish, settings.auto_finish);
         set_switch(&self.verify, settings.verify_checksums);
@@ -636,22 +975,35 @@ impl SettingsPage {
         );
         set_switch(&self.checksums, settings.create_checksums);
 
-        self.restart_notice
-            .set_visible(app.needs_restart() && !app.offline);
+        for notice in &self.restart_notices {
+            notice.set_visible(app.needs_restart() && !app.offline);
+        }
         let (status, running) = match &*app.server.borrow() {
-            ServerState::Running { port, .. } => (format!("Running on port {port}"), true),
-            ServerState::Starting => ("Starting…".to_string(), true),
-            ServerState::Failed(error) => (format!("Error: {error}"), false),
-            ServerState::Stopped => ("Stopped".to_string(), false),
+            ServerState::Running { port, .. } => (
+                format!(
+                    "{} · {} {port}",
+                    tr("general.online"),
+                    tr("receiveTab.infoBox.port")
+                ),
+                true,
+            ),
+            ServerState::Starting => (tr("webSharePage.loading"), true),
+            ServerState::Failed(error) => (format!("{}: {error}", tr("general.error")), false),
+            ServerState::Stopped => (tr("general.offline"), false),
         };
         self.server_status.set_text(&status);
+        self.server_summary
+            .set_text(&format!("{} · {status}", settings.alias));
         self.server_start.set_icon_name(if running {
             "view-refresh-symbolic"
         } else {
             "media-playback-start-symbolic"
         });
-        self.server_start
-            .set_tooltip_text(Some(if running { "Restart" } else { "Start" }));
+        self.server_start.set_tooltip_text(Some(&if running {
+            tr("general.restart")
+        } else {
+            tr("general.start")
+        }));
         self.server_stop.set_sensitive(running);
 
         set_entry(&self.alias, &settings.alias);
@@ -666,12 +1018,41 @@ impl SettingsPage {
         if self.port.value() as u16 != settings.port {
             self.port.set_value(f64::from(settings.port));
         }
-        set_entry(&self.whitelist, &settings.network_whitelist.join(", "));
-        set_entry(&self.blacklist, &settings.network_blacklist.join(", "));
+        self.port_warning.set_visible(settings.port != DEFAULT_PORT);
+        let filter = settings.interface_filter();
+        let filtered = filter.whitelist.is_some() || filter.blacklist.is_some();
+        self.filter.set_text(&match filtered {
+            true => tr("settingsTab.network.networkOptions.filtered"),
+            false => tr("settingsTab.network.networkOptions.all"),
+        });
         if self.timeout.value() as u64 != settings.discovery_timeout_ms {
             self.timeout.set_value(settings.discovery_timeout_ms as f64);
         }
         set_switch(&self.https, settings.https);
         set_entry(&self.multicast, &settings.multicast_group);
+        self.multicast_warning
+            .set_visible(settings.multicast_group != DEFAULT_MULTICAST_GROUP.to_string());
+
+        // The network interfaces page.
+        widgets::clear(&self.preview);
+        for (index, (name, addresses)) in interfaces().iter().enumerate() {
+            let ignored = filter.is_ignored(addresses);
+            let card = widgets::vbox(2);
+            card.add_css_class("card");
+            let mut lines = vec![format!("[#{}] {name}", index + 1)];
+            lines.extend(addresses.iter().map(|address| address.to_string()));
+            for line in lines {
+                let text = label(&line);
+                text.set_wrap(false);
+                if ignored {
+                    text.add_css_class("dim-label");
+                    text.add_css_class("struck");
+                }
+                card.append(&text);
+            }
+            self.preview.append(&card);
+        }
+        self.whitelist.refresh(app);
+        self.blacklist.refresh(app);
     }
 }

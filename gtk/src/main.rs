@@ -4,6 +4,7 @@
 mod autostart;
 mod backend;
 mod config;
+mod i18n;
 mod identity;
 mod migrate;
 mod store;
@@ -34,24 +35,32 @@ already running instance, if there is one).
 
 Options:
   --hidden                   Start in the tray, without showing the window
+  -v, --verbose              Log more to the standard error
   --version                  Print the version
   --self-test                Build the whole UI without showing it and exit
                              (exit code 77 without a display)
   --screenshot PAGE FILE     Render PAGE with sample data to the PNG FILE, without
-                             network (receive, send, settings, history, request,
-                             progress, web, about)
+                             network. Pages: receive, send, settings,
+                             settings-general, settings-receive, settings-send,
+                             settings-network, settings-other, interfaces,
+                             history, request, options, progress, web, about,
+                             changelog, device, verify, troubleshoot, debug, logs
 
 Files: $XDG_CONFIG_HOME/localsend (settings.toml, identity.pem, favorites.json,
 history.json). Settings of the former Flutter app are imported on first start.
 ";
 
 fn main() -> glib::ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    let verbose = args.iter().any(|arg| arg == "-v" || arg == "--verbose");
     tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::WARN)
+        .with_max_level(match verbose {
+            true => tracing::Level::DEBUG,
+            false => tracing::Level::WARN,
+        })
         .with_writer(std::io::stderr)
         .init();
 
-    let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("--help" | "-h") => {
             print!("{HELP}");
@@ -123,6 +132,16 @@ fn run() -> glib::ExitCode {
         glib::OptionFlags::NONE,
         glib::OptionArg::None,
         "Start in the tray, without showing the window",
+        None,
+    );
+
+    // Read in `main`; declared so that GApplication accepts it.
+    application.add_main_option(
+        "verbose",
+        glib::Char::from(b'v'),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::None,
+        "Log more to the standard error",
         None,
     );
 
@@ -212,7 +231,7 @@ fn load_startup(dir: PathBuf, offline: bool) -> Startup {
     }
 
     let mut imported = None;
-    let settings = match Settings::load(&dir) {
+    let mut settings = match Settings::load(&dir) {
         Ok(Some(settings)) => settings,
         Ok(None) => {
             if !offline {
@@ -238,6 +257,15 @@ fn load_startup(dir: PathBuf, offline: bool) -> Startup {
             Settings::default()
         }
     };
+
+    // "What's new" is for those coming from an older upstream version.
+    let whats_new = imported.as_ref().is_some_and(|imported| imported.whats_new);
+    if settings.last_version != env!("CARGO_PKG_VERSION") {
+        settings.last_version = env!("CARGO_PKG_VERSION").to_string();
+        if !offline && let Err(err) = settings.save(&dir) {
+            warnings.push(format!("{err:#}"));
+        }
+    }
 
     let identity_path = dir.join("identity.pem");
     if let Some(identity) = imported
@@ -297,6 +325,7 @@ fn load_startup(dir: PathBuf, offline: bool) -> Startup {
         favorites,
         history,
         warnings,
+        whats_new,
         offline,
     }
 }
@@ -330,9 +359,7 @@ fn self_test() -> glib::ExitCode {
         load_css();
         set_window_class();
         let app = App::new(application, offline_startup());
-        for name in [
-            "receive", "send", "settings", "history", "request", "progress", "web", "about",
-        ] {
+        for name in ui::demo::PAGES {
             if let Some(page) = ui::demo::page_by_name(name) {
                 ui::demo::fill(&app, page);
             }

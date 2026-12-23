@@ -32,6 +32,8 @@ pub struct TransferFile {
     pub state: FileState,
     /// Where a received file was saved.
     pub path: Option<PathBuf>,
+    /// Receiving: the name the user chose instead of the sender's.
+    pub save_as: Option<String>,
 }
 
 impl TransferFile {
@@ -43,6 +45,7 @@ impl TransferFile {
             progress: Arc::new(AtomicU64::new(0)),
             state: FileState::Queued,
             path: None,
+            save_as: None,
         }
     }
 
@@ -76,6 +79,8 @@ pub struct Transfer {
     pub peer_host: String,
     pub session_id: Option<String>,
     pub files: Vec<TransferFile>,
+    /// Receiving: the folder chosen for this request instead of the usual one.
+    pub destination: Option<PathBuf>,
     pub phase: Phase,
     pub started: Instant,
     pub ended: Option<Instant>,

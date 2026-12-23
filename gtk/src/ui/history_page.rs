@@ -2,6 +2,8 @@
 
 use super::App;
 use super::widgets::{self, label, label_with};
+use crate::i18n::tr;
+use crate::store::HistoryEntry;
 use crate::util;
 use gtk::glib;
 use gtk::prelude::*;
@@ -17,7 +19,7 @@ impl HistoryPage {
     pub fn new(app: &Weak<App>) -> Self {
         let root = widgets::vbox(8);
         root.add_css_class("page");
-        let (header, back, _) = widgets::page_header("History");
+        let (header, back, _) = widgets::page_header(&tr("receiveHistoryPage.title"));
         back.connect_clicked({
             let app = app.clone();
             move |_| {
@@ -26,7 +28,8 @@ impl HistoryPage {
                 }
             }
         });
-        let folder = widgets::text_button("folder-open-symbolic", "Open folder");
+        let folder =
+            widgets::text_button("folder-open-symbolic", &tr("receiveHistoryPage.openFolder"));
         folder.connect_clicked({
             let app = app.clone();
             move |_| {
@@ -37,7 +40,10 @@ impl HistoryPage {
             }
         });
         header.append(&folder);
-        let clear = widgets::text_button("user-trash-symbolic", "Delete history");
+        let clear = widgets::text_button(
+            "user-trash-symbolic",
+            &tr("receiveHistoryPage.deleteHistory"),
+        );
         clear.connect_clicked({
             let app = app.clone();
             move |_| {
@@ -47,14 +53,14 @@ impl HistoryPage {
                 let weak = app.weak();
                 widgets::confirm(
                     app.window.upcast_ref(),
-                    "Clear history",
-                    "Do you really want to delete the entire history?",
-                    "Delete",
+                    &tr("dialogs.historyClearDialog.title"),
+                    &tr("dialogs.historyClearDialog.content"),
+                    &tr("general.delete"),
                     move || {
                         if let Some(app) = weak.upgrade() {
                             app.history.borrow_mut().items.clear();
                             app.save_history();
-                            app.history_page.refresh(&app);
+                            app.ui().history_page.refresh(&app);
                         }
                     },
                 );
@@ -68,7 +74,7 @@ impl HistoryPage {
         list.set_selection_mode(gtk::SelectionMode::None);
         list.set_valign(gtk::Align::Start);
         root.append(&widgets::scrolled(&list));
-        let empty = label_with("The history is empty.", &["dim-label"]);
+        let empty = label_with(&tr("receiveHistoryPage.empty"), &["dim-label"]);
         root.append(&empty);
         Self { root, list, empty }
     }
@@ -111,7 +117,7 @@ impl HistoryPage {
             row.append(&text);
 
             if entry.is_message {
-                let copy = widgets::icon_button("edit-copy-symbolic", "Copy");
+                let copy = widgets::icon_button("edit-copy-symbolic", &tr("general.copy"));
                 copy.add_css_class("flat");
                 copy.connect_clicked({
                     let app = app.weak();
@@ -124,7 +130,10 @@ impl HistoryPage {
                 });
                 row.append(&copy);
             } else if let Some(path) = entry.path.clone() {
-                let open = widgets::icon_button("document-open-symbolic", "Open file");
+                let open = widgets::icon_button(
+                    "document-open-symbolic",
+                    &tr("receiveHistoryPage.entryActions.open"),
+                );
                 open.add_css_class("flat");
                 open.connect_clicked({
                     let app = app.weak();
@@ -136,7 +145,10 @@ impl HistoryPage {
                     }
                 });
                 row.append(&open);
-                let show = widgets::icon_button("folder-open-symbolic", "Show in folder");
+                let show = widgets::icon_button(
+                    "folder-open-symbolic",
+                    &tr("receiveHistoryPage.entryActions.showInFolder"),
+                );
                 show.add_css_class("flat");
                 show.connect_clicked({
                     let app = app.weak();
@@ -148,7 +160,25 @@ impl HistoryPage {
                 });
                 row.append(&show);
             }
-            let delete = widgets::icon_button("user-trash-symbolic", "Delete from history");
+            let info = widgets::icon_button(
+                "dialog-information-symbolic",
+                &tr("receiveHistoryPage.entryActions.info"),
+            );
+            info.add_css_class("flat");
+            info.connect_clicked({
+                let app = app.weak();
+                let entry = entry.clone();
+                move |_| {
+                    if let Some(app) = app.upgrade() {
+                        file_info(&app, &entry);
+                    }
+                }
+            });
+            row.append(&info);
+            let delete = widgets::icon_button(
+                "user-trash-symbolic",
+                &tr("receiveHistoryPage.entryActions.deleteFromHistory"),
+            );
             delete.add_css_class("flat");
             delete.connect_clicked({
                 let app = app.weak();
@@ -165,7 +195,7 @@ impl HistoryPage {
                             .items
                             .retain(|entry| entry.id != id);
                         app.save_history();
-                        app.history_page.refresh(&app);
+                        app.ui().history_page.refresh(&app);
                     });
                 }
             });
@@ -173,4 +203,58 @@ impl HistoryPage {
             self.list.append(&row);
         }
     }
+}
+
+/// "File information" of a history entry.
+fn file_info(app: &App, entry: &HistoryEntry) {
+    let (window, content) = widgets::dialog(app.window.upcast_ref(), &tr("dialogs.fileInfo.title"));
+    let time = glib::DateTime::from_unix_local(entry.timestamp)
+        .and_then(|time| time.format("%x %X"))
+        .map(|time| time.to_string())
+        .unwrap_or_default();
+    let grid = gtk::Grid::new();
+    grid.set_column_spacing(12);
+    grid.set_row_spacing(6);
+    let rows = [
+        (tr("dialogs.fileInfo.fileName"), entry.file_name.clone()),
+        (
+            tr("dialogs.fileInfo.path"),
+            entry
+                .path
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default(),
+        ),
+        (
+            tr("dialogs.fileInfo.size"),
+            util::format_bytes(entry.file_size),
+        ),
+        (tr("dialogs.fileInfo.sender"), entry.sender_alias.clone()),
+        (tr("dialogs.fileInfo.time"), time),
+    ];
+    for (row, (name, value)) in rows.iter().enumerate() {
+        if value.is_empty() {
+            continue;
+        }
+        let name = label_with(name, &["dim-label"]);
+        name.set_valign(gtk::Align::Start);
+        grid.attach(&name, 0, row as i32, 1, 1);
+        let value = label(value);
+        value.set_selectable(true);
+        value.set_max_width_chars(48);
+        value.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        grid.attach(&value, 1, row as i32, 1, 1);
+    }
+    content.append(&grid);
+    let close = gtk::Button::with_label(&tr("general.close"));
+    close.connect_clicked({
+        let window = window.downgrade();
+        move |_| {
+            if let Some(window) = window.upgrade() {
+                window.close();
+            }
+        }
+    });
+    widgets::dialog_buttons(&content, &[&close]);
+    window.present();
 }

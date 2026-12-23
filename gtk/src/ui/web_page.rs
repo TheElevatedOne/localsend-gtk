@@ -3,6 +3,7 @@
 
 use super::widgets::{self, label, label_with, row, section, switch_row};
 use super::{App, ServerState, WebRequestState, WebState};
+use crate::i18n::{tr, tr_args, tr_plural};
 use gtk::glib;
 use gtk::prelude::*;
 use qrcode::{Color, EcLevel, QrCode};
@@ -42,7 +43,7 @@ impl WebPage {
     pub fn new(app: &Weak<App>) -> Self {
         let content = widgets::vbox(8);
         content.add_css_class("page");
-        let (header, back, title) = widgets::page_header("Share via link");
+        let (header, back, title) = widgets::page_header(&tr("webSharePage.title"));
         back.connect_clicked({
             let app = app.clone();
             move |_| {
@@ -51,7 +52,7 @@ impl WebPage {
                 }
             }
         });
-        let stop = widgets::text_button("media-playback-stop-symbolic", "Stop");
+        let stop = widgets::text_button("media-playback-stop-symbolic", &tr("general.stop"));
         stop.add_css_class("destructive-action");
         stop.connect_clicked({
             let app = app.clone();
@@ -86,21 +87,19 @@ impl WebPage {
         hint.set_justify(gtk::Justification::Center);
         content.append(&hint);
 
-        let (share_options, panel) = section("Options");
-        let (auto_row, auto_accept) = switch_row("Automatically accept requests", None, false);
+        let (share_options, panel) = section(&tr("general.settings"));
+        let (auto_row, auto_accept) = switch_row(&tr("webSharePage.autoAccept"), None, false);
         panel.append(&auto_row);
         let pin_box = widgets::hbox(8);
         let pin_label = label_with("", &["dim-label"]);
         pin_label.set_wrap(false);
         pin_box.append(&pin_label);
         let pin = gtk::Switch::new();
-        pin.update_property(&[gtk::accessible::Property::Label("Require PIN")]);
+        pin.update_property(&[gtk::accessible::Property::Label(&tr(
+            "webSharePage.requirePin",
+        ))]);
         pin_box.append(&pin);
-        panel.append(&row(
-            "Require PIN",
-            Some("Browsers have to enter it first"),
-            &pin_box,
-        ));
+        panel.append(&row(&tr("webSharePage.requirePin"), None, &pin_box));
         content.append(&share_options);
         auto_accept.connect_active_notify({
             let app = app.clone();
@@ -111,7 +110,7 @@ impl WebPage {
                     app.update_settings(|settings| {
                         settings.share_via_link_auto_accept = switch.is_active()
                     });
-                    app.settings_page.refresh(&app);
+                    app.ui().settings_page.refresh(&app);
                 }
             }
         });
@@ -127,19 +126,19 @@ impl WebPage {
                 };
                 if current != switch.is_active() {
                     app.set_web_pin(switch.is_active().then(random_pin));
-                    app.web_page.refresh(&app);
+                    app.ui().web_page.refresh(&app);
                 }
             }
         });
 
-        let (requests_section, panel) = section("Requests");
+        let (requests_section, panel) = section(&tr("webSharePage.requests"));
         // The list draws the panel itself; the wrapper only holds it.
         panel.remove_css_class("panel");
         let requests = gtk::ListBox::new();
         requests.add_css_class("panel");
         requests.set_selection_mode(gtk::SelectionMode::None);
         panel.append(&requests);
-        let no_requests = label_with("No requests yet.", &["dim-label"]);
+        let no_requests = label_with(&tr("webSharePage.noRequests"), &["dim-label"]);
         no_requests.set_margin_top(8);
         no_requests.set_margin_bottom(8);
         no_requests.set_margin_start(12);
@@ -176,10 +175,10 @@ impl WebPage {
     pub fn refresh(&self, app: &App) {
         let web = app.web.borrow();
         let share = matches!(&*web, WebState::Share { .. });
-        self.title.set_text(if share {
-            "Share via link"
+        self.title.set_text(&if share {
+            tr("webSharePage.title")
         } else {
-            "Receive via link"
+            tr("webReceivePage.title")
         });
         self.share_options.set_visible(share);
         self.requests_section.set_visible(share);
@@ -209,21 +208,12 @@ impl WebPage {
             _ => Vec::new(),
         };
         let status = match (&*web, &server) {
-            (WebState::Off, _) => "Stopped.".to_string(),
-            (_, ServerState::Starting) => "Starting server…".to_string(),
-            (_, ServerState::Failed(error)) => {
-                format!("An error occurred while starting the server: {error}")
-            }
-            (_, ServerState::Stopped) => "The server is not running.".to_string(),
-            (_, ServerState::Running { .. }) if links.is_empty() => {
-                "No network interface found.".to_string()
-            }
-            (_, ServerState::Running { .. }) if links.len() == 1 => {
-                "Open this link in your browser:".to_string()
-            }
-            (_, ServerState::Running { .. }) => {
-                "Open one of these links in your browser:".to_string()
-            }
+            (WebState::Off, _) => tr("general.offline"),
+            (_, ServerState::Starting) => tr("webSharePage.loading"),
+            (_, ServerState::Failed(error)) => format!("{} {error}", tr("webSharePage.error")),
+            (_, ServerState::Stopped) => tr("general.offline"),
+            (_, ServerState::Running { .. }) if links.is_empty() => tr("gtk.web.noNetwork"),
+            (_, ServerState::Running { .. }) => tr_plural("webSharePage.openLink", links.len()),
         };
         self.status.set_text(&status);
 
@@ -236,7 +226,7 @@ impl WebPage {
                 text.set_selectable(true);
                 text.set_hexpand(true);
                 line.append(&text);
-                let copy = widgets::icon_button("edit-copy-symbolic", "Copy");
+                let copy = widgets::icon_button("edit-copy-symbolic", &tr("general.copy"));
                 copy.add_css_class("flat");
                 copy.connect_clicked({
                     let app = app.weak();
@@ -248,7 +238,19 @@ impl WebPage {
                     }
                 });
                 line.append(&copy);
-                let open = widgets::icon_button("web-browser-symbolic", "Open");
+                let zoom = widgets::icon_button("zoom-in-symbolic", &tr("dialogs.zoom.title"));
+                zoom.add_css_class("flat");
+                zoom.connect_clicked({
+                    let app = app.weak();
+                    let link = link.clone();
+                    move |_| {
+                        if let Some(app) = app.upgrade() {
+                            zoom_dialog(&app, &link);
+                        }
+                    }
+                });
+                line.append(&zoom);
+                let open = widgets::icon_button("web-browser-symbolic", &tr("general.open"));
                 open.add_css_class("flat");
                 open.connect_clicked({
                     let app = app.weak();
@@ -274,15 +276,18 @@ impl WebPage {
         let https = matches!(server, ServerState::Running { https: true, .. });
         let mut hint = String::new();
         if https {
-            hint.push_str(
-                "LocalSend uses a self-signed certificate. You need to accept it in your browser.",
-            );
+            hint.push_str(&format!(
+                "{}: {}. {}",
+                tr("webSharePage.encryption"),
+                tr("general.on"),
+                tr("webSharePage.encryptionHint")
+            ));
         }
         if let WebState::Share { pin: Some(pin), .. } = &*web {
             if !hint.is_empty() {
                 hint.push('\n');
             }
-            hint.push_str(&format!("The PIN is \"{pin}\""));
+            hint.push_str(&tr_args("webSharePage.pinHint", &[("pin", pin)]));
         }
         self.hint.set_text(&hint);
         self.hint.set_visible(!hint.is_empty());
@@ -318,8 +323,10 @@ impl WebPage {
                 line.append(&text);
                 match &request.state {
                     WebRequestState::Pending(_) => {
-                        let decline = widgets::text_button("window-close-symbolic", "Decline");
-                        let accept = widgets::text_button("object-select-symbolic", "Accept");
+                        let decline =
+                            widgets::text_button("window-close-symbolic", &tr("general.decline"));
+                        let accept =
+                            widgets::text_button("object-select-symbolic", &tr("general.accept"));
                         accept.add_css_class("suggested-action");
                         for (button, answer) in [(&decline, false), (&accept, true)] {
                             button.connect_clicked({
@@ -339,8 +346,10 @@ impl WebPage {
                             line.append(button);
                         }
                     }
-                    WebRequestState::Accepted => line.append(&status_label("Accepted")),
-                    WebRequestState::Declined => line.append(&status_label("Declined")),
+                    WebRequestState::Accepted => {
+                        line.append(&status_label(&tr("general.accepted")))
+                    }
+                    WebRequestState::Declined => line.append(&status_label(&tr("web.rejected"))),
                 }
                 self.requests.append(&line);
             }
@@ -349,6 +358,51 @@ impl WebPage {
 }
 
 /// The QR code of `text`, black on white, 6 px per module.
+/// The link (and the PIN) in large type, to read from across the room.
+fn zoom_dialog(app: &App, link: &str) {
+    let (window, content) = widgets::dialog(app.window.upcast_ref(), &tr("dialogs.zoom.title"));
+    window.set_default_width(720);
+    let text = label_with(link, &["zoom"]);
+    text.set_xalign(0.5);
+    text.set_justify(gtk::Justification::Center);
+    text.set_wrap_mode(gtk::pango::WrapMode::Char);
+    text.set_selectable(true);
+    content.append(&text);
+    if let WebState::Share { pin, requests, .. } = &*app.web.borrow() {
+        if let Some(pin) = pin {
+            let pin = label_with(&format!("🔑 {pin}"), &["zoom"]);
+            pin.set_xalign(0.5);
+            content.append(&pin);
+        }
+        let pending = requests
+            .iter()
+            .filter(|request| matches!(request.state, WebRequestState::Pending(_)))
+            .count();
+        if pending > 0 {
+            let pending = label_with(
+                &tr_args(
+                    "webSharePage.pendingRequests",
+                    &[("n", &pending.to_string())],
+                ),
+                &["error-text"],
+            );
+            pending.set_xalign(0.5);
+            content.append(&pending);
+        }
+    }
+    let close = gtk::Button::with_label(&tr("general.close"));
+    close.connect_clicked({
+        let window = window.downgrade();
+        move |_| {
+            if let Some(window) = window.upgrade() {
+                window.close();
+            }
+        }
+    });
+    widgets::dialog_buttons(&content, &[&close]);
+    window.present();
+}
+
 fn qr_texture(text: &str) -> Option<gtk::gdk::MemoryTexture> {
     let code = QrCode::with_error_correction_level(text, EcLevel::L).ok()?;
     let modules = code.width();

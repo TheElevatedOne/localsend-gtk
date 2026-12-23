@@ -3,6 +3,7 @@
 use super::widgets::{self, label, label_with};
 use super::{App, ServerState};
 use crate::backend::files::Item;
+use crate::i18n::{tr, tr_args};
 use crate::store::Favorite;
 use gtk::prelude::*;
 use std::cell::RefCell;
@@ -28,11 +29,18 @@ fn closer(window: &gtk::Window) -> impl Fn(&gtk::Button) + 'static {
     }
 }
 
-/// "Type message": adds a text to the selection.
-pub fn message_input(app: &Rc<App>) {
-    let (window, content) = widgets::dialog(app.window.upcast_ref(), "Type message");
+/// "Type message": adds a text to the selection, or edits the text at
+/// `edit` in it.
+pub fn message_input(app: &Rc<App>, edit: Option<usize>) {
+    let (window, content) =
+        widgets::dialog(app.window.upcast_ref(), &tr("dialogs.messageInput.title"));
     window.set_default_size(480, 320);
     let buffer = gtk::TextBuffer::new(None);
+    if let Some(Item::Text(text)) =
+        edit.and_then(|index| app.selection.borrow().get(index).cloned())
+    {
+        buffer.set_text(&text);
+    }
     let view = gtk::TextView::with_buffer(&buffer);
     view.set_wrap_mode(gtk::WrapMode::WordChar);
     view.set_top_margin(8);
@@ -44,9 +52,9 @@ pub fn message_input(app: &Rc<App>) {
     scrolled.set_min_content_height(160);
     content.append(&scrolled);
 
-    let cancel = gtk::Button::with_label("Cancel");
+    let cancel = gtk::Button::with_label(&tr("general.cancel"));
     cancel.connect_clicked(closer(&window));
-    let confirm = gtk::Button::with_label("Confirm");
+    let confirm = gtk::Button::with_label(&tr("general.confirm"));
     confirm.add_css_class("suggested-action");
     confirm.connect_clicked({
         let window = window.downgrade();
@@ -58,7 +66,15 @@ pub fn message_input(app: &Rc<App>) {
             if let Some(app) = app.upgrade()
                 && !text.is_empty()
             {
-                app.add_items(vec![Item::Text(text)]);
+                match edit {
+                    Some(index) => {
+                        if let Some(Item::Text(old)) = app.selection.borrow_mut().get_mut(index) {
+                            *old = text;
+                        }
+                        app.ui().send_page.refresh(&app);
+                    }
+                    None => app.add_items(vec![Item::Text(text)]),
+                }
             }
             if let Some(window) = window.upgrade() {
                 window.close();
@@ -73,12 +89,13 @@ pub fn message_input(app: &Rc<App>) {
 /// "Manual sending": a device by IP address or by hashtag (the last number
 /// of its IPv4 address in this network).
 pub fn address_input(app: &Rc<App>) {
-    let (window, content) = widgets::dialog(app.window.upcast_ref(), "Enter address");
+    let (window, content) =
+        widgets::dialog(app.window.upcast_ref(), &tr("dialogs.addressInput.title"));
 
     let modes = widgets::hbox(0);
     modes.add_css_class("linked");
-    let hashtag = gtk::ToggleButton::with_label("Hashtag");
-    let ip = gtk::ToggleButton::with_label("IP Address");
+    let hashtag = gtk::ToggleButton::with_label(&tr("dialogs.addressInput.hashtag"));
+    let ip = gtk::ToggleButton::with_label(&tr("dialogs.addressInput.ip"));
     ip.set_group(Some(&hashtag));
     hashtag.set_active(true);
     modes.append(&hashtag);
@@ -86,13 +103,19 @@ pub fn address_input(app: &Rc<App>) {
     content.append(&modes);
 
     let entry = gtk::Entry::new();
-    entry.update_property(&[gtk::accessible::Property::Label("Address")]);
+    entry.update_property(&[gtk::accessible::Property::Label(&tr(
+        "dialogs.addressInput.title",
+    ))]);
     entry.set_placeholder_text(Some("123"));
     entry.set_activates_default(true);
     content.append(&entry);
     let port = gtk::SpinButton::with_range(1.0, 65535.0, 1.0);
     port.set_value(f64::from(app.settings.borrow().port));
-    content.append(&widgets::row("Port", None, &port));
+    content.append(&widgets::row(
+        &tr("dialogs.favoriteEditDialog.port"),
+        None,
+        &port,
+    ));
 
     // The /24 prefix of this device's first IPv4 address.
     let prefix = match &*app.server.borrow() {
@@ -119,7 +142,7 @@ pub fn address_input(app: &Rc<App>) {
                 entry.set_placeholder_text(Some("123"));
                 hint.set_text(&match &prefix {
                     Some(prefix) => format!("{prefix}{}", entry.text()),
-                    None => "No network: enter an IP address instead.".to_string(),
+                    None => tr("gtk.dialogs.noNetwork"),
                 });
             } else {
                 entry.set_placeholder_text(Some("192.168.2.1"));
@@ -134,9 +157,9 @@ pub fn address_input(app: &Rc<App>) {
     });
     entry.connect_changed(move |_| update_hint());
 
-    let cancel = gtk::Button::with_label("Cancel");
+    let cancel = gtk::Button::with_label(&tr("general.cancel"));
     cancel.connect_clicked(closer(&window));
-    let confirm = gtk::Button::with_label("Confirm");
+    let confirm = gtk::Button::with_label(&tr("general.confirm"));
     confirm.add_css_class("suggested-action");
     let submit = {
         let window = window.downgrade();
@@ -180,7 +203,8 @@ pub fn address_input(app: &Rc<App>) {
 
 /// The favorites: send to one, edit, delete, add.
 pub fn favorites(app: &Rc<App>) {
-    let (window, content) = widgets::dialog(app.window.upcast_ref(), "Favorites");
+    let (window, content) =
+        widgets::dialog(app.window.upcast_ref(), &tr("dialogs.favoriteDialog.title"));
     window.set_default_size(520, 420);
     let list = gtk::ListBox::new();
     list.add_css_class("panel");
@@ -188,7 +212,7 @@ pub fn favorites(app: &Rc<App>) {
     let scrolled = widgets::scrolled(&list);
     scrolled.set_min_content_height(220);
     content.append(&scrolled);
-    let empty = label_with("No favorite devices yet.", &["dim-label"]);
+    let empty = label_with(&tr("dialogs.favoriteDialog.noFavorites"), &["dim-label"]);
     content.append(&empty);
 
     // The list refills itself after an edit or a delete (in nested dialogs),
@@ -219,7 +243,7 @@ pub fn favorites(app: &Rc<App>) {
                 ));
                 row.append(&text);
 
-                let send = widgets::icon_button("document-send-symbolic", "Send the selection");
+                let send = widgets::icon_button("document-send-symbolic", &tr("sendTab.title"));
                 send.connect_clicked({
                     let app = app.weak();
                     let window = window.downgrade();
@@ -239,7 +263,7 @@ pub fn favorites(app: &Rc<App>) {
                 });
                 row.append(&send);
 
-                let edit = widgets::icon_button("document-edit-symbolic", "Edit");
+                let edit = widgets::icon_button("document-edit-symbolic", &tr("general.edit"));
                 edit.connect_clicked({
                     let app = app.weak();
                     let favorite = favorite.clone();
@@ -253,7 +277,7 @@ pub fn favorites(app: &Rc<App>) {
                 });
                 row.append(&edit);
 
-                let delete = widgets::icon_button("user-trash-symbolic", "Delete");
+                let delete = widgets::icon_button("user-trash-symbolic", &tr("general.delete"));
                 delete.connect_clicked({
                     let app = app.weak();
                     let favorite = favorite.clone();
@@ -268,12 +292,12 @@ pub fn favorites(app: &Rc<App>) {
                         let refill = refill.clone();
                         widgets::confirm(
                             &window,
-                            "Delete from favorites",
-                            &format!(
-                                "Do you really want to delete from favorites \"{}\"?",
-                                favorite.alias
+                            &tr("dialogs.favoriteDeleteDialog.title"),
+                            &tr_args(
+                                "dialogs.favoriteDeleteDialog.content",
+                                &[("name", &favorite.alias)],
                             ),
-                            "Delete",
+                            &tr("general.delete"),
                             move || {
                                 if let Some(app) = weak.upgrade() {
                                     app.favorites
@@ -281,7 +305,7 @@ pub fn favorites(app: &Rc<App>) {
                                         .items
                                         .retain(|favorite| favorite.id != id);
                                     app.save_favorites();
-                                    app.send_page.refresh_devices(&app);
+                                    app.ui().send_page.refresh_devices(&app);
                                 }
                                 run(&refill);
                             },
@@ -303,7 +327,10 @@ pub fn favorites(app: &Rc<App>) {
         }
     });
 
-    let add = widgets::text_button("list-add-symbolic", "Add");
+    let add = widgets::text_button(
+        "list-add-symbolic",
+        &tr("dialogs.favoriteDialog.addFavorite"),
+    );
     add.connect_clicked({
         let app = app.weak();
         let window = window.downgrade();
@@ -314,7 +341,7 @@ pub fn favorites(app: &Rc<App>) {
             }
         }
     });
-    let close = gtk::Button::with_label("Close");
+    let close = gtk::Button::with_label(&tr("general.close"));
     close.connect_clicked(closer(&window));
     widgets::dialog_buttons(&content, &[&add, &close]);
     window.present();
@@ -323,13 +350,13 @@ pub fn favorites(app: &Rc<App>) {
 /// Adds (`None`) or edits a favorite.
 fn favorite_edit(app: &Rc<App>, parent: &gtk::Window, favorite: Option<Favorite>, on_saved: Slot) {
     let title = if favorite.is_some() {
-        "Edit favorite"
+        tr("general.edit")
     } else {
-        "Add to favorites"
+        tr("dialogs.favoriteEditDialog.titleAdd")
     };
-    let (window, content) = widgets::dialog(parent, title);
+    let (window, content) = widgets::dialog(parent, &title);
     let name = gtk::Entry::new();
-    name.set_placeholder_text(Some("(auto)"));
+    name.set_placeholder_text(Some(&tr("dialogs.favoriteEditDialog.auto")));
     let ip = gtk::Entry::new();
     let port = gtk::SpinButton::with_range(1.0, 65535.0, 1.0);
     port.set_value(f64::from(app.settings.borrow().port));
@@ -340,13 +367,29 @@ fn favorite_edit(app: &Rc<App>, parent: &gtk::Window, favorite: Option<Favorite>
         ip.set_text(&favorite.ip);
         port.set_value(f64::from(favorite.port));
     }
-    content.append(&widgets::row("Device name", None, &name));
-    content.append(&widgets::row("IP Address", None, &ip));
-    content.append(&widgets::row("Port", None, &port));
+    content.append(&widgets::row(
+        &tr("dialogs.favoriteEditDialog.name"),
+        None,
+        &name,
+    ));
+    content.append(&widgets::row(
+        &tr("dialogs.favoriteEditDialog.ip"),
+        None,
+        &ip,
+    ));
+    content.append(&widgets::row(
+        &tr("dialogs.favoriteEditDialog.port"),
+        None,
+        &port,
+    ));
 
-    let cancel = gtk::Button::with_label("Cancel");
+    let cancel = gtk::Button::with_label(&tr("general.cancel"));
     cancel.connect_clicked(closer(&window));
-    let save = gtk::Button::with_label(if favorite.is_some() { "Save" } else { "Add" });
+    let save = gtk::Button::with_label(&if favorite.is_some() {
+        tr("general.save")
+    } else {
+        tr("general.add")
+    });
     save.add_css_class("suggested-action");
     save.connect_clicked({
         let app = app.weak();
@@ -388,7 +431,7 @@ fn favorite_edit(app: &Rc<App>, parent: &gtk::Window, favorite: Option<Favorite>
                 }
             }
             app.save_favorites();
-            app.send_page.refresh_devices(&app);
+            app.ui().send_page.refresh_devices(&app);
             run(&on_saved);
             // A favorite added by address learns its fingerprint on the next scan.
             app.scan();
@@ -398,5 +441,26 @@ fn favorite_edit(app: &Rc<App>, parent: &gtk::Window, favorite: Option<Favorite>
         }
     });
     widgets::dialog_buttons(&content, &[&cancel, &save]);
+    window.present();
+}
+
+/// Explains the send modes.
+pub fn send_mode_help(app: &Rc<App>) {
+    let (window, content) =
+        widgets::dialog(app.window.upcast_ref(), &tr("dialogs.sendModeHelp.title"));
+    for (name, text) in [
+        ("sendTab.sendModes.single", "dialogs.sendModeHelp.single"),
+        (
+            "sendTab.sendModes.multiple",
+            "dialogs.sendModeHelp.multiple",
+        ),
+        ("sendTab.sendModes.link", "dialogs.sendModeHelp.link"),
+    ] {
+        content.append(&label_with(&tr(name), &["section-title"]));
+        content.append(&label(&tr(text)));
+    }
+    let close = gtk::Button::with_label(&tr("general.close"));
+    close.connect_clicked(closer(&window));
+    widgets::dialog_buttons(&content, &[&close]);
     window.present();
 }

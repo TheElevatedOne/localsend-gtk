@@ -39,7 +39,7 @@ impl ksni::Tray for Tray {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         vec![
             ksni::menu::StandardItem {
-                label: "Open".to_string(),
+                label: crate::i18n::tr("tray.open"),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.events.send(BackendEvent::Tray(TrayAction::Show));
                 }),
@@ -48,7 +48,7 @@ impl ksni::Tray for Tray {
             .into(),
             ksni::MenuItem::Separator,
             ksni::menu::StandardItem {
-                label: "Quit LocalSend".to_string(),
+                label: crate::i18n::tr("tray.close"),
                 icon_name: "application-exit".to_string(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.events.send(BackendEvent::Tray(TrayAction::Quit));
@@ -63,6 +63,14 @@ impl ksni::Tray for Tray {
 pub struct TrayHandle(ksni::Handle<Tray>);
 
 impl TrayHandle {
+    /// Reads the menu again (its labels follow the language).
+    pub fn refresh(&self) {
+        let handle = self.0.clone();
+        runtime().spawn(async move {
+            handle.update(|_| {}).await;
+        });
+    }
+
     /// Removes the icon.
     pub fn shutdown(self) {
         let handle = self.0;

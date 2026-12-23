@@ -1,0 +1,82 @@
+{
+  "gtk": {
+    "back": "Back",
+    "settings": {
+      "showTrayIcon": "Show tray icon",
+      "receiveViaLinkAutoAccept": "Automatically accept requests in \"Receive via link\" mode",
+      "useDownloads": "Use the Downloads folder",
+      "invalidMulticast": "Not an IPv4 multicast address",
+      "settingsFolder": "Settings folder",
+      "debugging": "Debugging",
+      "milliseconds": "Milliseconds per address",
+      "applyLater": "The new settings apply after the current transfer."
+    },
+    "send": {
+      "searching": "Searching for devices…",
+      "noDevices": "No devices found.",
+      "noDevicesHint": "No devices found. Search again, or use manual sending.",
+      "serverOff": "The server is not running. Other devices cannot answer.",
+      "multicastUnavailable": "Multicast discovery is unavailable ({error}); devices are found by scanning only.",
+      "multicastStopped": "The multicast sockets stopped working",
+      "noAddress": "This device has no reachable address.",
+      "preparing": "Preparing…",
+      "connecting": "Connecting to {host}…",
+      "unreachable": "Device not reachable",
+      "otherDevice": {
+        "title": "Not the saved device",
+        "text": "\"{name}\" answers at this address, but it is not the device saved as this favorite. Nothing was sent."
+      },
+      "pinRequired": "{name} requires a PIN."
+    },
+    "dialogs": {
+      "noNetwork": "No network: enter an IP address instead."
+    },
+    "device": {
+      "fingerprint": "Fingerprint",
+      "gone": "This device is no longer nearby."
+    },
+    "troubleshoot": {
+      "commands": "Run one of these in a terminal, depending on your firewall:"
+    },
+    "about": {
+      "fork": "LocalSend GTK is an unofficial GTK 4 rewrite of the LocalSend desktop app. It is not affiliated with the LocalSend project."
+    },
+    "debug": {
+      "executable": "Executable path",
+      "workingDirectory": "Working directory",
+      "settingsPath": "Settings path",
+      "arguments": "App arguments",
+      "security": "Security",
+      "certificate": "Certificate",
+      "newIdentity": "New identity",
+      "newIdentityText": "This creates a new certificate and fingerprint. Other devices will see this device as a new one, and it will no longer match their favorites.",
+      "newIdentityDone": "The new identity is used after LocalSend is restarted.",
+      "discovery": "Discovery",
+      "httpLogs": "HTTP Logs",
+      "clearSettings": "Clear settings",
+      "clearSettingsText": "Do you really want to reset all settings to their defaults?",
+      "clear": "Clear"
+    },
+    "request": {
+      "none": "No request."
+    },
+    "progress": {
+      "canceled": "Canceled"
+    },
+    "web": {
+      "noNetwork": "No network interface found.",
+      "notWhileReceiving": "Not while receiving: the server has to restart.",
+      "downloadRequest": "{ip} wants to download the shared files"
+    },
+    "transfer": {
+      "aborted": "Upload aborted"
+    },
+    "notify": {
+      "received": {
+        "one": "Received a file from {alias}",
+        "other": "Received {n} files from {alias}"
+      },
+      "receiveEnded": "Receiving from {alias} ended, files received: {n}"
+    }
+  }
+}

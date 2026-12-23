@@ -16,6 +16,9 @@ pub struct Imported {
     pub settings: Settings,
     pub identity: Option<Identity>,
     pub favorites: Vec<Favorite>,
+    /// The preferences are from a version before 1.18: its "What's new"
+    /// was never shown.
+    pub whats_new: bool,
 }
 
 pub fn flutter_preferences_path() -> Option<PathBuf> {
@@ -65,7 +68,12 @@ fn import_from(prefs: &Map<String, Value>) -> Imported {
     if let Some(group) = string("multicast_group") {
         settings.multicast_group = group;
     }
-    if let Some(https) = boolean("https") {
+    // Storage version 3 (1.18) turned encryption back on for everyone: it no
+    // longer slows transfers down. Older preferences get the same.
+    let version = get("version").and_then(Value::as_u64).unwrap_or(1);
+    if let Some(https) = boolean("https")
+        && version >= 3
+    {
         settings.https = https;
     }
     if let Some(destination) = string("destination").filter(|path| !path.is_empty()) {
@@ -73,12 +81,10 @@ fn import_from(prefs: &Map<String, Value>) -> Imported {
     }
     settings.quick_save = match get("quick_save") {
         Some(Value::String(mode)) if mode == "on" => QuickSave::On,
-        Some(Value::String(mode)) if mode == "paired" || mode == "favorites" => {
-            QuickSave::Favorites
-        }
+        Some(Value::String(mode)) if mode == "off" => QuickSave::Off,
         Some(Value::Bool(true)) => QuickSave::On,
-        _ if boolean("quick_save_from_favorites") == Some(true) => QuickSave::Favorites,
-        _ => QuickSave::Off,
+        // "paired", and what the upstream app migrates everything else to.
+        _ => QuickSave::Favorites,
     };
     if let Some(pin) = string("receive_pin") {
         settings.receive_pin = pin;
@@ -105,6 +111,11 @@ fn import_from(prefs: &Map<String, Value>) -> Imported {
     if let Some(timeout) = get("timeout").and_then(Value::as_u64) {
         settings.discovery_timeout_ms = timeout;
     }
+    settings.locale =
+        string("locale").filter(|code| crate::i18n::LOCALES.iter().any(|(known, _)| known == code));
+    settings.advanced = boolean("advanced_settings").unwrap_or(settings.advanced);
+    settings.save_window_size =
+        boolean("save_window_placement").unwrap_or(settings.save_window_size);
     settings.network_whitelist = strings("network_whitelist").unwrap_or_default();
     settings.network_blacklist = strings("network_blacklist").unwrap_or_default();
     settings.send_mode = match string("send_mode").as_deref() {
@@ -143,6 +154,7 @@ fn import_from(prefs: &Map<String, Value>) -> Imported {
         settings,
         identity,
         favorites,
+        whats_new: get("whats_new").is_none(),
     }
 }
 
@@ -155,7 +167,10 @@ mod tests {
         let prefs: Value = serde_json::json!({
             "flutter.ls_alias": "Smart Pear",
             "flutter.ls_port": 53318,
+            "flutter.ls_version": 4,
             "flutter.ls_https": false,
+            "flutter.ls_locale": "pt-BR",
+            "flutter.ls_whats_new": "1.18.0",
             "flutter.ls_quick_save": "paired",
             "flutter.ls_device_type": "headless",
             "flutter.ls_network_blacklist": ["10.*"],
@@ -177,5 +192,23 @@ mod tests {
         assert_eq!(imported.favorites.len(), 1);
         assert!(imported.favorites[0].custom_alias);
         assert!(imported.identity.is_none());
+        assert_eq!(imported.settings.locale.as_deref(), Some("pt-BR"));
+        assert!(!imported.whats_new);
+    }
+
+    /// Preferences from before 1.18 are brought to what 1.18 migrated them to.
+    #[test]
+    fn old_preferences_get_the_new_defaults() {
+        let prefs: Value = serde_json::json!({
+            "flutter.ls_https": false,
+            "flutter.ls_quick_save": false,
+            "flutter.ls_quick_save_from_favorites": false,
+            "flutter.ls_locale": "xx",
+        });
+        let imported = import_from(prefs.as_object().unwrap());
+        assert!(imported.settings.https);
+        assert_eq!(imported.settings.quick_save, QuickSave::Favorites);
+        assert_eq!(imported.settings.locale, None);
+        assert!(imported.whats_new);
     }
 }

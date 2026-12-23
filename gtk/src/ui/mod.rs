@@ -2,7 +2,10 @@
 //! thread; the network side reports through [`BackendEvent`]s.
 
 mod about_page;
+mod credits;
+mod debug_page;
 pub mod demo;
+mod device_page;
 mod dialogs;
 mod history_page;
 mod progress_page;
@@ -11,6 +14,8 @@ mod request_page;
 mod send_page;
 mod settings_page;
 pub mod transfer;
+mod troubleshoot_page;
+mod verify_page;
 mod web_page;
 pub mod widgets;
 
@@ -18,10 +23,12 @@ use crate::backend::files::{self, FileSource, Item};
 use crate::backend::send::{self, SendCancel, SendEvent, SendJob, SendOutcome, SendTarget};
 use crate::backend::{BackendEvent, EventTx, NetConfig, Network, WebShare, runtime};
 use crate::config::{QuickSave, SendMode, Settings};
+use crate::i18n::{tr, tr_args, tr_list, tr_plural};
 use crate::identity::Identity;
 use crate::store::{Favorite, HistoryEntry, JsonList, now_unix};
 use crate::tray::{TrayAction, TrayHandle};
 use crate::util;
+pub use debug_page::LogKind;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use localsend::discovery::{
@@ -34,7 +41,7 @@ use localsend::http::server::web::WebDownloadEvent;
 use localsend::model::discovery::{DeviceType, PROTOCOL_VERSION_V2, ProtocolType};
 use localsend::model::transfer::{FileContent, FileDto};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -61,7 +68,55 @@ pub struct PendingReceive {
     pub info: RegisterDtoV2,
     pub sender: SendTarget,
     pub files: Vec<FileDto>,
+    /// The files to accept, by ID, with the name each is saved under.
+    pub names: HashMap<String, String>,
+    /// Where to save this request's files, when not the usual folder.
+    pub destination: Option<PathBuf>,
     pub decision_tx: oneshot::Sender<PrepareUploadDecisionV2>,
+}
+
+impl PendingReceive {
+    pub fn destination_dir(&self, app: &App) -> PathBuf {
+        self.destination
+            .clone()
+            .unwrap_or_else(|| app.settings.borrow().destination_dir())
+    }
+
+    /// Every offered file, under its original name.
+    pub fn reset_names(&mut self) {
+        self.names = self
+            .files
+            .iter()
+            .map(|file| (file.id.clone(), file.file_name.clone()))
+            .collect();
+    }
+
+    /// Names the chosen files `prefix1`, `prefix2`, … in the order they are
+    /// listed, or sorted by their current names first.
+    pub fn name_by_counter(&mut self, prefix: &str, pad_zero: bool, sort_first: bool) {
+        let mut chosen: Vec<(String, String)> = self
+            .files
+            .iter()
+            .filter_map(|file| Some((file.id.clone(), self.names.get(&file.id)?.clone())))
+            .collect();
+        if sort_first {
+            chosen.sort_by(|a, b| a.1.cmp(&b.1));
+        }
+        let width = match pad_zero {
+            true => chosen.len().to_string().len(),
+            false => 1,
+        };
+        for (index, (id, name)) in chosen.into_iter().enumerate() {
+            let base = format!("{prefix}{:0width$}", index + 1);
+            self.names.insert(id, util::with_base_name(&name, &base));
+        }
+    }
+
+    pub fn name_at_random(&mut self) {
+        for name in self.names.values_mut() {
+            *name = util::with_base_name(name, &uuid::Uuid::new_v4().to_string());
+        }
+    }
 }
 
 /// A received message, shown on the request page.
@@ -109,11 +164,24 @@ pub enum Page {
     Receive,
     Send,
     Settings,
+    SettingsGeneral,
+    SettingsReceive,
+    SettingsSend,
+    SettingsNetwork,
+    SettingsOther,
+    Interfaces,
     History,
     Request,
+    Options,
     Progress,
     Web,
     About,
+    Changelog,
+    Device,
+    Verify,
+    Troubleshoot,
+    Debug,
+    Logs,
 }
 
 impl Page {
@@ -122,12 +190,30 @@ impl Page {
             Page::Receive => "receive",
             Page::Send => "send",
             Page::Settings => "settings",
+            Page::SettingsGeneral => "settings-general",
+            Page::SettingsReceive => "settings-receive",
+            Page::SettingsSend => "settings-send",
+            Page::SettingsNetwork => "settings-network",
+            Page::SettingsOther => "settings-other",
+            Page::Interfaces => "interfaces",
             Page::History => "history",
             Page::Request => "request",
+            Page::Options => "options",
             Page::Progress => "progress",
             Page::Web => "web",
             Page::About => "about",
+            Page::Changelog => "changelog",
+            Page::Device => "device",
+            Page::Verify => "verify",
+            Page::Troubleshoot => "troubleshoot",
+            Page::Debug => "debug",
+            Page::Logs => "logs",
         }
+    }
+
+    /// The pages of the navigation rail; the others are pushed on top.
+    fn is_tab(self) -> bool {
+        matches!(self, Page::Receive | Page::Send | Page::Settings)
     }
 }
 
@@ -139,6 +225,8 @@ pub struct Startup {
     pub history: JsonList<HistoryEntry>,
     /// Problems worth telling the user about once the window is up.
     pub warnings: Vec<String>,
+    /// Show the news of 1.18 (the preferences came from an older version).
+    pub whats_new: bool,
     /// No server, no discovery (screenshots).
     pub offline: bool,
 }
@@ -169,6 +257,14 @@ pub struct App {
     /// Multiple-recipients mode: the last transfer per device fingerprint.
     pub device_transfers: RefCell<HashMap<String, u64>>,
     pub shown_transfer: Cell<Option<u64>>,
+    /// The device of the details page, as last seen.
+    pub shown_device: RefCell<Option<StatefulDevice>>,
+    /// The fingerprint the verify page compares with.
+    pub verify_with: RefCell<Option<String>>,
+    /// The log the log page shows.
+    pub log_kind: Cell<LogKind>,
+    /// The discovery log and the HTTP log, oldest first.
+    logs: RefCell<[VecDeque<(i64, String)>; 2]>,
     /// The devices shown in offline (screenshot) mode.
     pub demo_devices: RefCell<Vec<StatefulDevice>>,
     next_id: Cell<u64>,
@@ -179,21 +275,16 @@ pub struct App {
     /// When the discovery was last restarted after its sockets failed.
     multicast_restarted: Cell<Option<std::time::Instant>>,
 
-    stack: gtk::Stack,
-    nav: Vec<(Page, gtk::ToggleButton)>,
+    /// The pages; replaced as a whole when the language changes.
+    pages: RefCell<Rc<Pages>>,
+    overlay: gtk::Overlay,
     toast: gtk::Revealer,
     toast_label: gtk::Label,
     toast_timeout: RefCell<Option<glib::SourceId>>,
-    previous: Cell<Page>,
+    /// The pages to return to, the tab first.
+    back: RefCell<Vec<Page>>,
+    tab: Cell<Page>,
     current: Cell<Page>,
-
-    receive_page: receive_page::ReceivePage,
-    send_page: send_page::SendPage,
-    settings_page: settings_page::SettingsPage,
-    history_page: history_page::HistoryPage,
-    request_page: request_page::RequestPage,
-    progress_page: progress_page::ProgressPage,
-    web_page: web_page::WebPage,
 
     tray: RefCell<Option<TrayHandle>>,
     /// A tray registration is in flight.
@@ -201,6 +292,166 @@ pub struct App {
     quitting: Cell<bool>,
     me: Weak<App>,
     _hold: gio::ApplicationHoldGuard,
+}
+
+/// Every page of the window, with the navigation rail.
+pub struct Pages {
+    root: gtk::Box,
+    stack: gtk::Stack,
+    nav: Vec<(Page, gtk::ToggleButton)>,
+    pub receive_page: receive_page::ReceivePage,
+    pub send_page: send_page::SendPage,
+    pub settings_page: settings_page::SettingsPage,
+    pub history_page: history_page::HistoryPage,
+    pub request_page: request_page::RequestPage,
+    pub progress_page: progress_page::ProgressPage,
+    pub web_page: web_page::WebPage,
+    pub device_page: device_page::DevicePage,
+    pub verify_page: verify_page::VerifyPage,
+    pub troubleshoot_page: troubleshoot_page::TroubleshootPage,
+    pub debug_page: debug_page::DebugPage,
+}
+
+impl Pages {
+    fn build(
+        weak: &Weak<App>,
+        settings: &Settings,
+        identity: &Identity,
+        dir: &std::path::Path,
+    ) -> Self {
+        gtk::Widget::set_default_direction(match crate::i18n::is_right_to_left() {
+            true => gtk::TextDirection::Rtl,
+            false => gtk::TextDirection::Ltr,
+        });
+        let stack = gtk::Stack::new();
+        stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+        stack.set_transition_duration(120);
+        stack.set_hexpand(true);
+        stack.set_vexpand(true);
+
+        let receive_page = receive_page::ReceivePage::new(weak);
+        let send_page = send_page::SendPage::new(weak);
+        let settings_page = settings_page::SettingsPage::new(weak, settings);
+        let history_page = history_page::HistoryPage::new(weak);
+        let request_page = request_page::RequestPage::new(weak);
+        let progress_page = progress_page::ProgressPage::new(weak);
+        let web_page = web_page::WebPage::new(weak);
+        let about_page = about_page::AboutPage::new(weak);
+        let device_page = device_page::DevicePage::new(weak);
+        let verify_page = verify_page::VerifyPage::new(weak);
+        let troubleshoot_page = troubleshoot_page::TroubleshootPage::new(weak);
+        let debug_page = debug_page::DebugPage::new(weak, identity, dir);
+        for (page, widget) in [
+            (
+                Page::Receive,
+                receive_page.root.clone().upcast::<gtk::Widget>(),
+            ),
+            (Page::Send, send_page.root.clone().upcast()),
+            (Page::Settings, settings_page.root.clone().upcast()),
+            (
+                Page::SettingsGeneral,
+                settings_page.general.clone().upcast(),
+            ),
+            (
+                Page::SettingsReceive,
+                settings_page.receive.clone().upcast(),
+            ),
+            (Page::SettingsSend, settings_page.send.clone().upcast()),
+            (
+                Page::SettingsNetwork,
+                settings_page.network.clone().upcast(),
+            ),
+            (Page::SettingsOther, settings_page.other.clone().upcast()),
+            (Page::Interfaces, settings_page.interfaces.clone().upcast()),
+            (Page::History, history_page.root.clone().upcast()),
+            (Page::Request, request_page.root.clone().upcast()),
+            (Page::Options, request_page.options.clone().upcast()),
+            (Page::Progress, progress_page.root.clone().upcast()),
+            (Page::Web, web_page.root.clone().upcast()),
+            (Page::About, about_page.root.clone().upcast()),
+            (Page::Changelog, about_page.changelog.clone().upcast()),
+            (Page::Device, device_page.root.clone().upcast()),
+            (Page::Verify, verify_page.root.clone().upcast()),
+            (Page::Troubleshoot, troubleshoot_page.root.clone().upcast()),
+            (Page::Debug, debug_page.root.clone().upcast()),
+            (Page::Logs, debug_page.logs.clone().upcast()),
+        ] {
+            stack.add_named(&widget, Some(page.name()));
+        }
+
+        // Navigation rail, like the desktop layout of the other apps.
+        let sidebar = widgets::vbox(4);
+        sidebar.add_css_class("sidebar");
+        let logo = gtk::Image::from_paintable(Some(&logo_texture()));
+        logo.set_pixel_size(48);
+        logo.set_margin_top(6);
+        sidebar.append(&logo);
+        let name = gtk::Label::new(Some("LocalSend"));
+        name.add_css_class("app-name");
+        sidebar.append(&name);
+        let mut nav: Vec<(Page, gtk::ToggleButton)> = Vec::new();
+        for (page, icon, text) in [
+            (
+                Page::Receive,
+                "network-wireless-symbolic",
+                tr("receiveTab.title"),
+            ),
+            (Page::Send, "document-send-symbolic", tr("sendTab.title")),
+            (
+                Page::Settings,
+                "emblem-system-symbolic",
+                tr("settingsTab.title"),
+            ),
+        ] {
+            let text = text.as_str();
+            let content = widgets::vbox(4);
+            let image = gtk::Image::from_icon_name(icon);
+            image.set_pixel_size(22);
+            content.append(&image);
+            content.append(&gtk::Label::new(Some(text)));
+            let button = gtk::ToggleButton::new();
+            button.set_child(Some(&content));
+            button.add_css_class("nav-button");
+            button.update_property(&[gtk::accessible::Property::Label(text)]);
+            if let Some((_, first)) = nav.first() {
+                button.set_group(Some(first));
+            }
+            button.connect_clicked({
+                let weak = weak.clone();
+                move |button| {
+                    if !button.is_active() {
+                        return;
+                    }
+                    if let Some(app) = weak.upgrade() {
+                        app.show_page(page);
+                    }
+                }
+            });
+            sidebar.append(&button);
+            nav.push((page, button));
+        }
+
+        let layout = widgets::hbox(0);
+        layout.append(&sidebar);
+        layout.append(&stack);
+
+        Pages {
+            root: layout,
+            stack,
+            nav,
+            receive_page,
+            send_page,
+            settings_page,
+            history_page,
+            request_page,
+            progress_page,
+            web_page,
+            device_page,
+            verify_page,
+            troubleshoot_page,
+            debug_page,
+        }
+    }
 }
 
 impl App {
@@ -211,89 +462,22 @@ impl App {
         let window = gtk::ApplicationWindow::builder()
             .application(application)
             .title("LocalSend")
-            .default_width(940)
-            .default_height(680)
             .decorated(false)
             .build();
         window.add_css_class("localsend");
+        let saved = &startup.settings;
+        let (width, height) = match saved.save_window_size && !startup.offline {
+            true => (saved.window_width.max(480), saved.window_height.max(360)),
+            false => crate::config::DEFAULT_WINDOW_SIZE,
+        };
+        window.set_default_size(width, height);
+        if saved.save_window_size && saved.window_maximized && !startup.offline {
+            window.maximize();
+        }
 
         let app = Rc::new_cyclic(|weak: &Weak<App>| {
-            let stack = gtk::Stack::new();
-            stack.set_transition_type(gtk::StackTransitionType::Crossfade);
-            stack.set_transition_duration(120);
-            stack.set_hexpand(true);
-            stack.set_vexpand(true);
-
-            let receive_page = receive_page::ReceivePage::new(weak);
-            let send_page = send_page::SendPage::new(weak);
-            let settings_page = settings_page::SettingsPage::new(weak, &startup.settings);
-            let history_page = history_page::HistoryPage::new(weak);
-            let request_page = request_page::RequestPage::new(weak);
-            let progress_page = progress_page::ProgressPage::new(weak);
-            let web_page = web_page::WebPage::new(weak);
-            let about_page = about_page::AboutPage::new(weak);
-            for (page, widget) in [
-                (
-                    Page::Receive,
-                    receive_page.root.clone().upcast::<gtk::Widget>(),
-                ),
-                (Page::Send, send_page.root.clone().upcast()),
-                (Page::Settings, settings_page.root.clone().upcast()),
-                (Page::History, history_page.root.clone().upcast()),
-                (Page::Request, request_page.root.clone().upcast()),
-                (Page::Progress, progress_page.root.clone().upcast()),
-                (Page::Web, web_page.root.clone().upcast()),
-                (Page::About, about_page.root.clone().upcast()),
-            ] {
-                stack.add_named(&widget, Some(page.name()));
-            }
-
-            // Navigation rail, like the desktop layout of the other apps.
-            let sidebar = widgets::vbox(4);
-            sidebar.add_css_class("sidebar");
-            let logo = gtk::Image::from_paintable(Some(&logo_texture()));
-            logo.set_pixel_size(48);
-            logo.set_margin_top(6);
-            sidebar.append(&logo);
-            let name = gtk::Label::new(Some("LocalSend"));
-            name.add_css_class("app-name");
-            sidebar.append(&name);
-            let mut nav: Vec<(Page, gtk::ToggleButton)> = Vec::new();
-            for (page, icon, text) in [
-                (Page::Receive, "network-wireless-symbolic", "Receive"),
-                (Page::Send, "document-send-symbolic", "Send"),
-                (Page::Settings, "emblem-system-symbolic", "Settings"),
-            ] {
-                let content = widgets::vbox(4);
-                let image = gtk::Image::from_icon_name(icon);
-                image.set_pixel_size(22);
-                content.append(&image);
-                content.append(&gtk::Label::new(Some(text)));
-                let button = gtk::ToggleButton::new();
-                button.set_child(Some(&content));
-                button.add_css_class("nav-button");
-                button.update_property(&[gtk::accessible::Property::Label(text)]);
-                if let Some((_, first)) = nav.first() {
-                    button.set_group(Some(first));
-                }
-                button.connect_clicked({
-                    let weak = weak.clone();
-                    move |button| {
-                        if !button.is_active() {
-                            return;
-                        }
-                        if let Some(app) = weak.upgrade() {
-                            app.show_page(page);
-                        }
-                    }
-                });
-                sidebar.append(&button);
-                nav.push((page, button));
-            }
-
-            let layout = widgets::hbox(0);
-            layout.append(&sidebar);
-            layout.append(&stack);
+            crate::i18n::set_locale(startup.settings.locale.as_deref());
+            let pages = Pages::build(weak, &startup.settings, &startup.identity, &startup.dir);
 
             let toast_label = gtk::Label::new(None);
             toast_label.set_wrap(true);
@@ -305,7 +489,7 @@ impl App {
             toast.set_valign(gtk::Align::End);
             toast.set_can_target(false);
             let overlay = gtk::Overlay::new();
-            overlay.set_child(Some(&layout));
+            overlay.set_child(Some(&pages.root));
             overlay.add_overlay(&toast);
             window.set_child(Some(&overlay));
 
@@ -332,25 +516,23 @@ impl App {
                 receive_id: Cell::new(None),
                 device_transfers: RefCell::new(HashMap::new()),
                 shown_transfer: Cell::new(None),
+                shown_device: RefCell::new(None),
+                verify_with: RefCell::new(None),
+                log_kind: Cell::new(LogKind::Discovery),
+                logs: RefCell::new([VecDeque::new(), VecDeque::new()]),
                 demo_devices: RefCell::new(Vec::new()),
                 next_id: Cell::new(1),
                 started_once: Cell::new(false),
                 apply_when_idle: Cell::new(false),
                 multicast_restarted: Cell::new(None),
-                stack,
-                nav,
+                pages: RefCell::new(Rc::new(pages)),
+                overlay,
                 toast,
                 toast_label,
                 toast_timeout: RefCell::new(None),
-                previous: Cell::new(Page::Receive),
+                back: RefCell::new(Vec::new()),
+                tab: Cell::new(Page::Receive),
                 current: Cell::new(Page::Receive),
-                receive_page,
-                send_page,
-                settings_page,
-                history_page,
-                request_page,
-                progress_page,
-                web_page,
                 tray: RefCell::new(None),
                 tray_pending: Cell::new(false),
                 quitting: Cell::new(false),
@@ -401,7 +583,8 @@ impl App {
         });
         app.window.add_controller(drop);
 
-        // Ctrl+V on the send page pastes like the "Paste" button.
+        // Ctrl+V on the send page pastes like the "Paste" button, Ctrl+Q
+        // quits, Escape leaves a pushed page.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Bubble);
         keys.connect_key_pressed({
@@ -410,10 +593,17 @@ impl App {
                 let Some(app) = weak.upgrade() else {
                     return glib::Propagation::Proceed;
                 };
-                let paste = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK)
-                    && (key == gtk::gdk::Key::v || key == gtk::gdk::Key::V);
+                let control = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK);
+                let paste = control && (key == gtk::gdk::Key::v || key == gtk::gdk::Key::V);
                 if paste && app.current.get() == Page::Send {
                     app.paste();
+                    return glib::Propagation::Stop;
+                }
+                if control && (key == gtk::gdk::Key::q || key == gtk::gdk::Key::Q) {
+                    app.quit();
+                    return glib::Propagation::Stop;
+                }
+                if key == gtk::gdk::Key::Escape && app.escape() {
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
@@ -435,9 +625,9 @@ impl App {
                 let active = app.transfers.borrow().values().any(Transfer::is_active);
                 if active {
                     if app.current.get() == Page::Progress {
-                        app.progress_page.refresh(&app);
+                        app.ui().progress_page.refresh(&app);
                     }
-                    app.send_page.tick(&app);
+                    app.ui().send_page.tick(&app);
                 }
                 glib::ControlFlow::Continue
             }
@@ -448,6 +638,9 @@ impl App {
         for warning in startup.warnings {
             widgets::message(app.window.upcast_ref(), "LocalSend", &warning);
         }
+        if startup.whats_new && !app.offline {
+            about_page::whats_new(&app);
+        }
         app.update_tray();
         app.start_network();
         app
@@ -455,37 +648,189 @@ impl App {
 
     // ----- navigation ------------------------------------------------------
 
+    /// The current pages. Cloned out, so no borrow is held while a page
+    /// refreshes.
+    pub fn ui(&self) -> Rc<Pages> {
+        self.pages.borrow().clone()
+    }
+
+    /// Shows a tab, or pushes a page on top of the current one.
     pub fn show_page(&self, page: Page) {
-        if self.current.get() != page
-            && matches!(
-                self.current.get(),
-                Page::Receive | Page::Send | Page::Settings
-            )
-        {
-            self.previous.set(self.current.get());
+        let current = self.current.get();
+        if page.is_tab() {
+            self.back.borrow_mut().clear();
+        } else if current != page {
+            let mut back = self.back.borrow_mut();
+            if page == Page::Progress {
+                // An answered request is not a page to return to.
+                back.retain(|page| !matches!(page, Page::Request | Page::Options));
+            }
+            if let Some(at) = back.iter().position(|known| *known == page) {
+                back.truncate(at);
+            } else if current != Page::Progress
+                && !(page == Page::Progress && matches!(current, Page::Request | Page::Options))
+            {
+                back.push(current);
+            }
+        }
+        self.set_page(page);
+    }
+
+    fn set_page(&self, page: Page) {
+        let ui = self.ui();
+        if page.is_tab() {
+            self.tab.set(page);
         }
         self.current.set(page);
-        self.stack.set_visible_child_name(page.name());
-        for (nav_page, button) in &self.nav {
+        ui.stack.set_visible_child_name(page.name());
+        for (nav_page, button) in &ui.nav {
             if *nav_page == page && !button.is_active() {
                 button.set_active(true);
             }
         }
         match page {
-            Page::History => self.history_page.refresh(self),
-            Page::Progress => self.progress_page.refresh(self),
-            Page::Send => self.send_page.refresh(self),
-            Page::Receive => self.receive_page.refresh(self),
-            Page::Settings => self.settings_page.refresh(self),
-            Page::Web => self.web_page.refresh(self),
+            Page::History => ui.history_page.refresh(self),
+            Page::Progress => ui.progress_page.refresh(self),
+            Page::Send => ui.send_page.refresh(self),
+            Page::Receive => ui.receive_page.refresh(self),
+            Page::Web => ui.web_page.refresh(self),
+            Page::Settings
+            | Page::SettingsGeneral
+            | Page::SettingsReceive
+            | Page::SettingsSend
+            | Page::SettingsNetwork
+            | Page::SettingsOther
+            | Page::Interfaces => ui.settings_page.refresh(self),
+            Page::Request => ui.request_page.refresh(self),
+            Page::Options => ui.request_page.refresh_options(self),
+            Page::Device => ui.device_page.refresh(self),
+            Page::Verify => ui.verify_page.refresh(self),
+            Page::Troubleshoot => ui.troubleshoot_page.refresh(self),
+            Page::Logs => ui.debug_page.refresh(self),
             _ => {}
         }
     }
 
-    /// Leaves a pushed page (history, progress, …) for the tab it was opened
-    /// from.
+    /// Leaves a pushed page for the one it was opened from.
     pub fn go_back(&self) {
-        self.show_page(self.previous.get());
+        let page = self.back.borrow_mut().pop().unwrap_or(self.tab.get());
+        self.set_page(page);
+    }
+
+    /// Leaves the request page (or its options) once the request is gone.
+    fn leave_request(&self) {
+        if matches!(self.current.get(), Page::Request | Page::Options) {
+            self.back
+                .borrow_mut()
+                .retain(|page| !matches!(page, Page::Request | Page::Options));
+            self.go_back();
+        }
+    }
+
+    /// Opens the details of a nearby device.
+    pub fn show_device(&self, fingerprint: &str) {
+        let device = self
+            .devices()
+            .into_iter()
+            .find(|device| device.device.fingerprint == fingerprint);
+        if device.is_some() {
+            *self.shown_device.borrow_mut() = device;
+            self.show_page(Page::Device);
+        }
+    }
+
+    /// Opens the page that compares this device's identity with a peer's.
+    pub fn show_verify(&self, fingerprint: &str) {
+        *self.verify_with.borrow_mut() = Some(fingerprint.to_string());
+        self.show_page(Page::Verify);
+    }
+
+    /// Adds a line to one of the debug logs (the last 300 are kept).
+    pub fn log(&self, kind: LogKind, text: String) {
+        {
+            let mut logs = self.logs.borrow_mut();
+            let log = &mut logs[kind as usize];
+            if log.len() >= 300 {
+                log.pop_front();
+            }
+            log.push_back((now_unix(), text));
+        }
+        if self.current.get() == Page::Logs && self.log_kind.get() == kind {
+            self.ui().debug_page.refresh(self);
+        }
+    }
+
+    /// The lines of a debug log, newest first.
+    pub fn log_lines(&self, kind: LogKind) -> Vec<String> {
+        self.logs.borrow()[kind as usize]
+            .iter()
+            .rev()
+            .map(|(time, text)| debug_page::line(*time, text))
+            .collect()
+    }
+
+    pub fn clear_log(&self, kind: LogKind) {
+        self.logs.borrow_mut()[kind as usize].clear();
+    }
+
+    /// Escape: declines a request, otherwise leaves a pushed page. Returns
+    /// whether the key did something.
+    fn escape(self: &Rc<Self>) -> bool {
+        match self.current.get() {
+            page if page.is_tab() => false,
+            Page::Request if self.pending.borrow().is_some() => {
+                self.answer_pending(false);
+                true
+            }
+            // A transfer is left with its own buttons (Cancel, Done).
+            Page::Progress | Page::Web => false,
+            Page::Options => {
+                self.show_page(Page::Request);
+                true
+            }
+            _ => {
+                self.go_back();
+                true
+            }
+        }
+    }
+
+    /// Sets Quick Save and explains what it means when it is turned on.
+    pub fn set_quick_save(&self, mode: QuickSave) {
+        if self.settings.borrow().quick_save == mode {
+            return;
+        }
+        self.update_settings(|settings| settings.quick_save = mode);
+        let ui = self.ui();
+        ui.settings_page.refresh(self);
+        ui.receive_page.refresh(self);
+        let notice = match mode {
+            QuickSave::On => Some((
+                tr("dialogs.quickSaveNotice.title"),
+                tr("dialogs.quickSaveNotice.content"),
+            )),
+            QuickSave::Favorites => Some((
+                tr("dialogs.quickSaveFromFavoritesNotice.title"),
+                tr_list("dialogs.quickSaveFromFavoritesNotice.content").join("\n\n"),
+            )),
+            QuickSave::Off => None,
+        };
+        if let Some((title, text)) = notice {
+            widgets::message(self.window.upcast_ref(), &title, &text);
+        }
+    }
+
+    /// Builds the pages again, in the language of the settings.
+    pub fn rebuild_pages(&self) {
+        crate::i18n::set_locale(self.settings.borrow().locale.as_deref());
+        let pages = Pages::build(&self.me, &self.settings.borrow(), &self.identity, &self.dir);
+        self.overlay.set_child(Some(&pages.root));
+        *self.pages.borrow_mut() = Rc::new(pages);
+        self.set_page(self.current.get());
+        self.refresh_all();
+        if let Some(tray) = &*self.tray.borrow() {
+            tray.refresh();
+        }
     }
 
     pub fn toast(&self, text: &str) {
@@ -506,11 +851,11 @@ impl App {
     }
 
     pub fn refresh_all(&self) {
-        self.receive_page.refresh(self);
-        self.send_page.refresh(self);
-        self.settings_page.refresh(self);
-        self.progress_page.refresh(self);
-        self.web_page.refresh(self);
+        self.ui().receive_page.refresh(self);
+        self.ui().send_page.refresh(self);
+        self.ui().settings_page.refresh(self);
+        self.ui().progress_page.refresh(self);
+        self.ui().web_page.refresh(self);
     }
 
     pub fn present(&self) {
@@ -525,7 +870,38 @@ impl App {
         }
     }
 
+    /// Remembers the window's size for the next start.
+    fn save_window_size(&self) {
+        if self.offline || !self.settings.borrow().save_window_size {
+            return;
+        }
+        let maximized = self.window.is_maximized();
+        let (width, height) = (self.window.width(), self.window.height());
+        let mut settings = self.settings.borrow_mut();
+        let before = (
+            settings.window_width,
+            settings.window_height,
+            settings.window_maximized,
+        );
+        settings.window_maximized = maximized;
+        // A maximized window keeps the size to restore to.
+        if !maximized && width > 0 && height > 0 {
+            settings.window_width = width;
+            settings.window_height = height;
+        }
+        let after = (
+            settings.window_width,
+            settings.window_height,
+            settings.window_maximized,
+        );
+        drop(settings);
+        if before != after {
+            self.save_settings();
+        }
+    }
+
     fn close_window(&self) {
+        self.save_window_size();
         let to_tray = self.settings.borrow().minimize_to_tray && self.tray.borrow().is_some();
         if to_tray {
             self.window.set_visible(false);
@@ -538,6 +914,9 @@ impl App {
     pub fn quit(&self) {
         if self.quitting.replace(true) {
             return;
+        }
+        if self.window.is_visible() {
+            self.save_window_size();
         }
         self.window.set_visible(false);
         if let Some(tray) = self.tray.borrow_mut().take() {
@@ -572,7 +951,7 @@ impl App {
                     Ok(handle) => handle.shutdown(),
                     Err(err) => tracing::warn!("No tray icon: {err}"),
                 }
-                app.settings_page.refresh(&app);
+                app.ui().settings_page.refresh(&app);
             });
         } else if !wanted
             && present
@@ -693,7 +1072,7 @@ impl App {
         }
         if self.receiving() {
             self.apply_when_idle.set(true);
-            self.toast("The new settings apply after the current transfer.");
+            self.toast(&tr("gtk.settings.applyLater"));
             return;
         }
         self.start_network();
@@ -721,7 +1100,7 @@ impl App {
             .collect();
         self.scanning.set(true);
         self.network.scan(known);
-        self.send_page.refresh(self);
+        self.ui().send_page.refresh(self);
     }
 
     /// The discovered devices, without this device and browsers.
@@ -740,7 +1119,126 @@ impl App {
             .collect()
     }
 
+    /// What an event adds to the debug logs. The lines are technical and
+    /// stay in English.
+    fn log_line(event: &BackendEvent) -> Option<(LogKind, String)> {
+        let device = |device: &DiscoveredDevice| {
+            let channel = match &device.channel {
+                DeviceChannel::Http(http) => format!(
+                    "{} {}:{}",
+                    util::protocol_name(http.protocol),
+                    http.host,
+                    http.port
+                ),
+            };
+            format!("{} ({channel})", util::single_line(&device.alias))
+        };
+        Some(match event {
+            BackendEvent::ServerStarted { port, https, .. } => (
+                LogKind::Http,
+                format!(
+                    "Server started on port {port} ({})",
+                    if *https { "HTTPS" } else { "HTTP" }
+                ),
+            ),
+            BackendEvent::ServerFailed(error) => (LogKind::Http, format!("Server failed: {error}")),
+            BackendEvent::ServerStopped => (LogKind::Http, "Server stopped".to_string()),
+            BackendEvent::Multicast(Some(error)) => (
+                LogKind::Discovery,
+                format!("Multicast unavailable: {error}"),
+            ),
+            BackendEvent::Multicast(None) => (LogKind::Discovery, "Multicast started".to_string()),
+            BackendEvent::ScanFinished => (LogKind::Discovery, "Scan finished".to_string()),
+            BackendEvent::Discovery(event) => (
+                LogKind::Discovery,
+                match event {
+                    DiscoveryEvent::Discovered { device: found } => {
+                        format!("Discovered {}", device(found))
+                    }
+                    DiscoveryEvent::Updated { device: found } => {
+                        format!("Updated {}", device(found))
+                    }
+                    DiscoveryEvent::Unreachable {
+                        device: lost,
+                        error,
+                    } => format!("Unreachable {}: {error}", device(lost)),
+                    DiscoveryEvent::MulticastFailed => "Multicast sockets failed".to_string(),
+                    #[allow(unreachable_patterns)]
+                    _ => return None,
+                },
+            ),
+            BackendEvent::Server(event) => (
+                LogKind::Http,
+                match event {
+                    ServerEventV2::Register { ip, info } => {
+                        format!("← {ip} register ({})", util::single_line(&info.alias))
+                    }
+                    ServerEventV2::PrepareUpload {
+                        ip, info, files, ..
+                    } => format!(
+                        "← {ip} prepare-upload ({}, {} files)",
+                        util::single_line(&info.alias),
+                        files.len()
+                    ),
+                    ServerEventV2::FileUpload { file, .. } => {
+                        format!("← upload {}", util::single_line(&file.file_name))
+                    }
+                    ServerEventV2::SessionEnd { reason, .. } => {
+                        format!("Session ended: {reason:?}")
+                    }
+                    ServerEventV2::PrepareUploadAborted { .. } => {
+                        "← prepare-upload aborted".to_string()
+                    }
+                    ServerEventV2::CancelReceived { ip, .. } => format!("← {ip} cancel"),
+                    #[allow(unreachable_patterns)]
+                    _ => return None,
+                },
+            ),
+            BackendEvent::Web(event) => (
+                LogKind::Http,
+                match event {
+                    WebDownloadEvent::PrepareDownload { ip, .. } => {
+                        format!("← {ip} prepare-download")
+                    }
+                    WebDownloadEvent::FileDownload { file, .. } => {
+                        format!("← download {}", util::single_line(&file.file_name))
+                    }
+                    #[allow(unreachable_patterns)]
+                    _ => return None,
+                },
+            ),
+            BackendEvent::Send { event, .. } => (
+                LogKind::Http,
+                match event {
+                    SendEvent::Waiting => "→ prepare-upload".to_string(),
+                    SendEvent::Accepted { file_ids, .. } => {
+                        format!("→ prepare-upload accepted ({} files)", file_ids.len())
+                    }
+                    SendEvent::FileDone(id) => format!("→ upload {id} done"),
+                    SendEvent::FileFailed { file_id, error } => {
+                        format!("→ upload {file_id} failed: {error}")
+                    }
+                    SendEvent::Finished(outcome) => format!("→ finished: {outcome:?}"),
+                    _ => return None,
+                },
+            ),
+            BackendEvent::ReceiveFileResult {
+                file_id, result, ..
+            } => (
+                LogKind::Http,
+                match result {
+                    Ok(()) => format!("← upload {file_id} saved"),
+                    Err(error) => format!("← upload {file_id} failed: {error}"),
+                },
+            ),
+            BackendEvent::Tray(_) => return None,
+        })
+    }
+
     fn handle_event(self: &Rc<Self>, event: BackendEvent) {
+        if let Some((kind, text)) = Self::log_line(&event) {
+            self.log(kind, text);
+        }
         match event {
             BackendEvent::ServerStarted {
                 port,
@@ -767,7 +1265,7 @@ impl App {
             }
             BackendEvent::Multicast(error) => {
                 *self.multicast_error.borrow_mut() = error;
-                self.send_page.refresh(self);
+                self.ui().send_page.refresh(self);
             }
             BackendEvent::Server(event) => self.handle_server_event(event),
             BackendEvent::Web(event) => self.handle_web_event(event),
@@ -780,9 +1278,8 @@ impl App {
                     .replace(Some(now))
                     .is_some_and(|last| now.duration_since(last) < Duration::from_secs(30));
                 if recently {
-                    *self.multicast_error.borrow_mut() =
-                        Some("The multicast sockets stopped working".to_string());
-                    self.send_page.refresh(self);
+                    *self.multicast_error.borrow_mut() = Some(tr("gtk.send.multicastStopped"));
+                    self.ui().send_page.refresh(self);
                 } else {
                     self.network.restart_discovery();
                 }
@@ -793,11 +1290,15 @@ impl App {
                 {
                     self.refresh_favorite(device);
                 }
-                self.send_page.refresh_devices(self);
+                let ui = self.ui();
+                ui.send_page.refresh_devices(self);
+                if self.current.get() == Page::Device {
+                    ui.device_page.refresh(self);
+                }
             }
             BackendEvent::ScanFinished => {
                 self.scanning.set(false);
-                self.send_page.refresh(self);
+                self.ui().send_page.refresh(self);
             }
             BackendEvent::Send { transfer, event } => self.handle_send_event(transfer, event),
             BackendEvent::ReceiveFileResult {
@@ -947,11 +1448,9 @@ impl App {
                 if aborted {
                     self.pending.borrow_mut().take();
                     self.application.withdraw_notification("request");
-                    self.request_page.refresh(self);
-                    if self.current.get() == Page::Request {
-                        self.go_back();
-                    }
-                    self.toast("The sender has canceled the request.");
+                    self.ui().request_page.refresh(self);
+                    self.leave_request();
+                    self.toast(&tr("receivePage.canceled"));
                 }
             }
             ServerEventV2::CancelReceived { ip, session_id } => {
@@ -1017,7 +1516,8 @@ impl App {
                 "message",
                 &alias,
                 &format!(
-                    "sent you a message:\n{}",
+                    "{}\n{}",
+                    tr("receivePage.subTitleMessage"),
                     text.chars().take(300).collect::<String>()
                 ),
                 &[],
@@ -1028,7 +1528,7 @@ impl App {
                 host,
                 text,
             });
-            self.request_page.refresh(self);
+            self.ui().request_page.refresh(self);
             self.show_page(Page::Request);
             return;
         }
@@ -1064,36 +1564,38 @@ impl App {
                 && matches!(*self.web.borrow(), WebState::Receive);
             by_setting || by_link
         };
-        let pending = PendingReceive {
+        let mut pending = PendingReceive {
             session_id,
             alias,
             info,
             sender,
             files: sorted,
+            names: HashMap::new(),
+            destination: None,
             decision_tx,
         };
+        pending.reset_names();
         if quick_save {
             self.accept_pending(pending);
             return;
         }
         let count = pending.files.len();
         let body = format!(
-            "{} wants to send you {}",
+            "{} {}",
             pending.alias,
-            if count == 1 {
-                "a file".to_string()
-            } else {
-                format!("{count} files")
-            }
+            tr_plural("receivePage.subTitle", count)
         );
         *self.pending.borrow_mut() = Some(pending);
         self.notify(
             "request",
             "LocalSend",
             &body,
-            &[("Decline", "app.decline"), ("Accept", "app.accept")],
+            &[
+                (&tr("general.decline"), "app.decline"),
+                (&tr("general.accept"), "app.accept"),
+            ],
         );
-        self.request_page.refresh(self);
+        self.ui().request_page.refresh(self);
         self.show_page(Page::Request);
     }
 
@@ -1107,21 +1609,21 @@ impl App {
             self.accept_pending(pending);
         } else {
             let _ = pending.decision_tx.send(PrepareUploadDecisionV2::Decline);
-            self.request_page.refresh(self);
-            self.go_back();
+            self.ui().request_page.refresh(self);
+            self.leave_request();
         }
     }
 
     fn accept_pending(self: &Rc<Self>, pending: PendingReceive) {
-        let ids: HashSet<String> = pending.files.iter().map(|file| file.id.clone()).collect();
+        let ids: HashSet<String> = pending.names.keys().cloned().collect();
         if pending
             .decision_tx
             .send(PrepareUploadDecisionV2::Accept(ids))
             .is_err()
         {
-            self.toast("The sender has canceled the request.");
-            self.request_page.refresh(self);
-            self.go_back();
+            self.toast(&tr("receivePage.canceled"));
+            self.ui().request_page.refresh(self);
+            self.leave_request();
             return;
         }
         let id = self.next_transfer_id();
@@ -1134,14 +1636,15 @@ impl App {
             files: pending
                 .files
                 .iter()
-                .map(|file| {
-                    TransferFile::new(
-                        file.id.clone(),
-                        util::single_line(&file.file_name),
-                        file.size,
-                    )
+                .filter_map(|file| {
+                    let name = pending.names.get(&file.id)?;
+                    let mut entry =
+                        TransferFile::new(file.id.clone(), util::single_line(name), file.size);
+                    entry.save_as = (*name != file.file_name).then(|| name.clone());
+                    Some(entry)
                 })
                 .collect(),
+            destination: pending.destination.clone(),
             phase: Phase::Running,
             started: std::time::Instant::now(),
             ended: None,
@@ -1153,7 +1656,7 @@ impl App {
         };
         self.transfers.borrow_mut().insert(id, transfer);
         self.receive_id.set(Some(id));
-        self.request_page.refresh(self);
+        self.ui().request_page.refresh(self);
         self.show_transfer(id);
     }
 
@@ -1168,7 +1671,7 @@ impl App {
             // Unknown session: dropping the responder fails the request.
             return;
         };
-        let destination = self.settings.borrow().destination_dir();
+        let usual = self.settings.borrow().destination_dir();
         let mut transfers = self.transfers.borrow_mut();
         let Some(transfer) = transfers
             .get_mut(&id)
@@ -1176,15 +1679,16 @@ impl App {
         else {
             return;
         };
+        let destination = transfer.destination.clone().unwrap_or(usual);
         let Some(entry) = transfer.file_mut(file_id) else {
             return;
         };
-        let path = util::receive_path(&destination, &file.file_name);
+        let name = entry.save_as.as_deref().unwrap_or(&file.file_name);
+        let path = util::receive_path(&destination, name);
         if let Some(parent) = path.parent()
             && let Err(err) = std::fs::create_dir_all(parent)
         {
-            entry.state =
-                FileState::Failed(format!("Could not create {}: {err}", parent.display()));
+            entry.state = FileState::Failed(format!("{}: {err}", parent.display()));
             return;
         }
         entry.state = FileState::Running;
@@ -1207,7 +1711,7 @@ impl App {
         runtime().spawn(async move {
             let result = result_rx
                 .await
-                .unwrap_or_else(|_| Err("Upload aborted".to_string()));
+                .unwrap_or_else(|_| Err(tr("gtk.transfer.aborted")));
             // A cut-off or corrupt file must not look like a received one.
             if result.is_err() {
                 let _ = tokio::fs::remove_file(&written).await;
@@ -1264,7 +1768,7 @@ impl App {
             }
         }
         self.finish_receive_if_done();
-        self.progress_page.refresh(self);
+        self.ui().progress_page.refresh(self);
     }
 
     /// Ends the receive session once the server reported its end and no file
@@ -1287,8 +1791,8 @@ impl App {
             };
             let phase = match (finished, transfer.failed_files()) {
                 (true, 0) => Phase::Finished,
-                (true, _) => Phase::Ended("Finished with error".to_string()),
-                (false, _) => Phase::Ended("Canceled by sender".to_string()),
+                (true, _) => Phase::Ended(tr("progressPage.total.title.finishedError")),
+                (false, _) => Phase::Ended(tr("progressPage.total.title.canceledSender")),
             };
             if !finished {
                 // The upload the sender broke off failed before its cancel
@@ -1314,11 +1818,11 @@ impl App {
             "received",
             "LocalSend",
             &match success {
-                true => format!(
-                    "Received {count} file{} from {alias}",
-                    if count == 1 { "" } else { "s" }
+                true => tr_plural("gtk.notify.received", count).replace("{alias}", &alias),
+                false => tr_args(
+                    "gtk.notify.receiveEnded",
+                    &[("alias", &alias), ("n", &count.to_string())],
                 ),
-                false => format!("Receiving from {alias} ended: {count} file(s) received"),
             },
             &[],
         );
@@ -1335,7 +1839,7 @@ impl App {
             let Some(transfer) = transfers.get_mut(&id) else {
                 return;
             };
-            transfer.end(Phase::Ended("Canceled".to_string()));
+            transfer.end(Phase::Ended(tr("gtk.progress.canceled")));
             (transfer.session_id.clone(), transfer.sender.clone())
         };
         if let (Some(session_id), Some(server)) = (session_id.clone(), self.network.server()) {
@@ -1346,7 +1850,7 @@ impl App {
         if let (Some(session_id), Some(sender)) = (session_id, sender) {
             send::notify_receive_cancelled(self.identity.clone(), sender, session_id);
         }
-        self.progress_page.refresh(self);
+        self.ui().progress_page.refresh(self);
     }
 
     // ----- sending ---------------------------------------------------------
@@ -1366,7 +1870,7 @@ impl App {
                 }
             }
         }
-        self.send_page.refresh(self);
+        self.ui().send_page.refresh(self);
     }
 
     pub fn add_paths(&self, paths: Vec<PathBuf>) {
@@ -1405,7 +1909,7 @@ impl App {
                 Ok(Some(text)) if !text.is_empty() => {
                     app.add_items(vec![Item::Text(text.to_string())])
                 }
-                _ => app.toast("No items in Clipboard."),
+                _ => app.toast(&tr("general.noItemInClipboard")),
             }
         });
     }
@@ -1413,7 +1917,7 @@ impl App {
     /// Sends the selection to a discovered device.
     pub fn send_to_device(self: &Rc<Self>, device: &StatefulDevice) {
         let Some(http) = device.get_best_channel().and_then(DeviceChannel::http) else {
-            self.toast("This device has no reachable address.");
+            self.toast(&tr("gtk.send.noAddress"));
             return;
         };
         let target = SendTarget {
@@ -1430,8 +1934,8 @@ impl App {
         if self.selection.borrow().is_empty() {
             widgets::message(
                 self.window.upcast_ref(),
-                "No files selected",
-                "Please select at least one file.",
+                &tr("dialogs.noFiles.title"),
+                &tr("dialogs.noFiles.content"),
             );
             return;
         }
@@ -1453,8 +1957,12 @@ impl App {
                 .skipped
                 .first()
                 .map(|(path, reason)| format!("{}: {reason}", path.display()))
-                .unwrap_or_else(|| "The selection is empty.".to_string());
-            widgets::message(self.window.upcast_ref(), "No files selected", &reason);
+                .unwrap_or_else(|| tr("dialogs.noFiles.content"));
+            widgets::message(
+                self.window.upcast_ref(),
+                &tr("dialogs.noFiles.title"),
+                &reason,
+            );
             return;
         }
         let id = self.next_transfer_id();
@@ -1464,7 +1972,7 @@ impl App {
             .map(|file_id| {
                 let file = &offer.files[file_id];
                 let name = match &offer.sources[file_id] {
-                    FileSource::Bytes(_) => "Text".to_string(),
+                    FileSource::Bytes(_) => tr("sendTab.picker.text"),
                     FileSource::Path(_) => file.file_name.clone(),
                 };
                 TransferFile::new(file_id.clone(), name, file.size)
@@ -1485,7 +1993,8 @@ impl App {
                 peer_host: target.host.clone(),
                 session_id: None,
                 files,
-                phase: Phase::Preparing("Preparing…".to_string()),
+                destination: None,
+                phase: Phase::Preparing(tr("gtk.send.preparing")),
                 started: std::time::Instant::now(),
                 ended: None,
                 speed: util::SpeedMeter::new(),
@@ -1515,7 +2024,7 @@ impl App {
             self.events.clone(),
         );
         if multiple {
-            self.send_page.refresh_devices(self);
+            self.ui().send_page.refresh_devices(self);
         } else {
             self.show_transfer(id);
         }
@@ -1533,8 +2042,10 @@ impl App {
             };
             match event {
                 SendEvent::Hashing { done, total } => {
-                    transfer.phase =
-                        Phase::Preparing(format!("Calculating checksum ({} / {total})", done + 1));
+                    transfer.phase = Phase::Preparing(tr_args(
+                        "sendPage.calculatingChecksum",
+                        &[("curr", &(done + 1).to_string()), ("n", &total.to_string())],
+                    ));
                     None
                 }
                 SendEvent::Waiting => {
@@ -1583,18 +2094,19 @@ impl App {
                             }
                             Phase::Finished
                         }
-                        SendOutcome::Declined => {
-                            Phase::Ended("The recipient has rejected the request.".into())
+                        SendOutcome::Declined => Phase::Ended(tr("sendPage.rejected")),
+                        SendOutcome::Busy => Phase::Ended(tr("sendPage.busy")),
+                        SendOutcome::TooManyAttempts => {
+                            Phase::Ended(tr("sendPage.tooManyAttempts"))
                         }
-                        SendOutcome::Busy => {
-                            Phase::Ended("The recipient is busy with another request.".into())
+                        SendOutcome::Cancelled => Phase::Ended(tr("gtk.progress.canceled")),
+                        SendOutcome::CancelledByPeer => {
+                            Phase::Ended(tr("progressPage.total.title.canceledReceiver"))
                         }
-                        SendOutcome::TooManyAttempts => Phase::Ended("Too many attempts.".into()),
-                        SendOutcome::Cancelled => Phase::Ended("Canceled".into()),
-                        SendOutcome::CancelledByPeer => Phase::Ended("Canceled by receiver".into()),
-                        SendOutcome::Failed(reason) => {
-                            Phase::Ended(format!("Finished with error: {reason}"))
-                        }
+                        SendOutcome::Failed(reason) => Phase::Ended(format!(
+                            "{}: {reason}",
+                            tr("progressPage.total.title.finishedError")
+                        )),
                     };
                     let success = phase == Phase::Finished;
                     transfer.end(phase);
@@ -1606,12 +2118,12 @@ impl App {
             if success && self.settings.borrow().send_mode == SendMode::Single {
                 // Single recipient: the selection was for this transfer.
                 self.selection.borrow_mut().clear();
-                self.send_page.refresh(self);
+                self.ui().send_page.refresh(self);
             }
             self.after_transfer_end(id, success);
         }
-        self.progress_page.refresh(self);
-        self.send_page.refresh_devices(self);
+        self.ui().progress_page.refresh(self);
+        self.ui().send_page.refresh_devices(self);
     }
 
     fn ask_pin(self: &Rc<Self>, id: u64, invalid: bool, reply: oneshot::Sender<Option<String>>) {
@@ -1623,17 +2135,23 @@ impl App {
             .unwrap_or_default();
         let reply = Rc::new(RefCell::new(Some(reply)));
         let text = match invalid {
-            true => format!("Wrong PIN. Enter the PIN shown on {alias}."),
-            false => format!("{alias} requires a PIN."),
+            true => tr("web.invalidPin"),
+            false => tr_args("gtk.send.pinRequired", &[("name", &alias)]),
         };
-        let entry = widgets::prompt(self.window.upcast_ref(), "Enter PIN", Some(&text), "", {
-            let reply = reply.clone();
-            move |pin| {
-                if let Some(reply) = reply.borrow_mut().take() {
-                    let _ = reply.send(Some(pin));
+        let entry = widgets::prompt(
+            self.window.upcast_ref(),
+            &tr("dialogs.pin.title"),
+            Some(&text),
+            "",
+            {
+                let reply = reply.clone();
+                move |pin| {
+                    if let Some(reply) = reply.borrow_mut().take() {
+                        let _ = reply.send(Some(pin));
+                    }
                 }
-            }
-        });
+            },
+        );
         // Closing the dialog without an answer gives up.
         if let Some(root) = entry.root().and_downcast::<gtk::Window>() {
             root.connect_close_request(move |_| {
@@ -1660,13 +2178,13 @@ impl App {
 
     pub fn show_transfer(&self, id: u64) {
         self.shown_transfer.set(Some(id));
-        self.progress_page.rebuild(self);
+        self.ui().progress_page.rebuild(self);
         self.show_page(Page::Progress);
     }
 
     /// Auto Finish closes the progress page of a successful transfer.
     fn after_transfer_end(&self, id: u64, success: bool) {
-        self.progress_page.refresh(self);
+        self.ui().progress_page.refresh(self);
         if !(success && self.settings.borrow().auto_finish) {
             return;
         }
@@ -1699,7 +2217,7 @@ impl App {
                 self.go_back();
             }
         }
-        self.send_page.refresh_devices(self);
+        self.ui().send_page.refresh_devices(self);
     }
 
     // ----- web share ---------------------------------------------------------
@@ -1710,15 +2228,15 @@ impl App {
             return;
         }
         if self.receive_id.get().is_some() || self.pending.borrow().is_some() {
-            self.toast("Not while receiving: the server has to restart.");
+            self.toast(&tr("gtk.web.notWhileReceiving"));
             return;
         }
         let offer = files::build_offer(&self.selection.borrow());
         if offer.files.is_empty() {
             widgets::message(
                 self.window.upcast_ref(),
-                "No files selected",
-                "Please select at least one file.",
+                &tr("dialogs.noFiles.title"),
+                &tr("dialogs.noFiles.content"),
             );
             return;
         }
@@ -1733,7 +2251,7 @@ impl App {
             requests: Vec::new(),
         };
         self.start_network();
-        self.web_page.rebuild(self);
+        self.ui().web_page.rebuild(self);
         self.show_page(Page::Web);
     }
 
@@ -1743,12 +2261,12 @@ impl App {
             return;
         }
         if self.receive_id.get().is_some() || self.pending.borrow().is_some() {
-            self.toast("Not while receiving: the server has to restart.");
+            self.toast(&tr("gtk.web.notWhileReceiving"));
             return;
         }
         *self.web.borrow_mut() = WebState::Receive;
         self.start_network();
-        self.web_page.rebuild(self);
+        self.ui().web_page.rebuild(self);
         self.show_page(Page::Web);
     }
 
@@ -1782,7 +2300,7 @@ impl App {
                 let _ = decision_tx.send(accept);
             }
         }
-        self.web_page.refresh(self);
+        self.ui().web_page.refresh(self);
     }
 
     fn handle_web_event(&self, event: WebDownloadEvent) {
@@ -1817,11 +2335,11 @@ impl App {
                     self.notify(
                         "web",
                         "LocalSend",
-                        &format!("{ip} wants to download the shared files"),
+                        &tr_args("gtk.web.downloadRequest", &[("ip", &ip.to_string())]),
                         &[],
                     );
                 }
-                self.web_page.refresh(self);
+                self.ui().web_page.refresh(self);
             }
             WebDownloadEvent::FileDownload {
                 file_id,
@@ -1881,7 +2399,7 @@ impl App {
                 self.toast(&format!("{err:#}"));
             }
         }
-        self.send_page.refresh_devices(self);
+        self.ui().send_page.refresh_devices(self);
     }
 
     pub fn save_favorites(&self) {
@@ -1900,17 +2418,17 @@ impl App {
         if self.selection.borrow().is_empty() {
             widgets::message(
                 self.window.upcast_ref(),
-                "No files selected",
-                "Please select at least one file.",
+                &tr("dialogs.noFiles.title"),
+                &tr("dialogs.noFiles.content"),
             );
             return;
         }
         let Some(discovery) = self.network.discovery() else {
-            self.toast("The server is not running.");
+            self.toast(&tr("general.offline"));
             return;
         };
         let protocol = self.protocol();
-        self.toast(&format!("Connecting to {host}…"));
+        self.toast(&tr_args("gtk.send.connecting", &[("host", &host)]));
         let task = runtime().spawn(async move { discovery.discover(&host, port, protocol).await });
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -1927,23 +2445,21 @@ impl App {
                     if other_device {
                         widgets::message(
                             app.window.upcast_ref(),
-                            "Not the saved device",
-                            &format!(
-                                "\"{}\" answers at this address, but it is not the device saved as this favorite. Nothing was sent.",
-                                util::single_line(&device.device.alias)
+                            &tr("gtk.send.otherDevice.title"),
+                            &tr_args(
+                                "gtk.send.otherDevice.text",
+                                &[("name", &util::single_line(&device.device.alias))],
                             ),
                         );
                     } else {
                         app.send_to_device(&device);
                     }
                 }
-                Ok(Ok(None)) => app.toast("That is this device."),
+                Ok(Ok(None)) => app.toast(&tr("sendTab.thisDevice")),
                 Ok(Err(err)) => widgets::message(
                     app.window.upcast_ref(),
-                    "Device not reachable",
-                    &format!(
-                        "{err}\n\nPlease ensure that the desired target is also on the same Wi-Fi network."
-                    ),
+                    &tr("gtk.send.unreachable"),
+                    &format!("{err}\n\n{}", tr("sendTab.help")),
                 ),
                 Err(err) => app.toast(&err.to_string()),
             }
@@ -1971,10 +2487,8 @@ impl App {
             {
                 widgets::message(
                     app.window.upcast_ref(),
-                    "Cannot open file",
-                    &format!(
-                        "Could not open \"{shown}\". Has this file been moved, renamed or deleted?"
-                    ),
+                    &tr("dialogs.cannotOpenFile.title"),
+                    &tr_args("dialogs.cannotOpenFile.content", &[("file", &shown)]),
                 );
             }
         });
@@ -1991,7 +2505,7 @@ impl App {
 
     pub fn copy(&self, text: &str) {
         self.window.clipboard().set_text(text);
-        self.toast("Copied to Clipboard");
+        self.toast(&tr("general.copiedToClipboard"));
     }
 }
 

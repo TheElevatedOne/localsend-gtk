@@ -5,6 +5,15 @@ the signaling server are upstream's.
 
 - feat: new desktop app written with GTK 4 in Rust (`gtk/`, binary `localsend`), without libadwaita: send and receive, Quick Save, favorites, manual sending by IP or hashtag, PIN, share and receive via link with QR code, history, tray icon, autostart, single instance (`localsend FILE…` adds files to the running window)
 - feat: the first start imports the Flutter app's settings, identity and favorites (read-only), so other devices keep recognizing this one
+- feat: 59 languages, the translations of LocalSend; the app follows the system language, **Settings → General → Language** chooses another one
+- feat: **Options** on an incoming request: choose the files to receive, rename them (one by one, by counter or at random) and save them to another folder
+- feat: device details (the state of each direction of a device's channels and its log) and **Verify**, which shows the same icons or text as the other LocalSend apps
+- feat: Troubleshoot page with the firewall commands (ufw, firewalld) for the configured port
+- feat: the settings are split into categories; **Advanced settings**, a network interfaces page with a preview, and the window size is remembered
+- feat: About page with the credits, Changelog and Debugging pages (identity, discovery log, HTTP log)
+- feat: previews of selected images, editing a selected text, send mode explanation, file information in the history, the full error of a failed file, the link and PIN in large type on the "Share via link" page
+- feat: <kbd>Esc</kbd> goes back one page and declines a request, <kbd>Enter</kbd> accepts it, <kbd>Ctrl</kbd>+<kbd>Q</kbd> quits; `-v` logs more
+- feat: Quick Save is "Favorites" by default, like in LocalSend since 1.18
 - feat: the window class is `localsend`; bash, zsh and fish completions and AppStream metadata are installed with the app
 - security: a favorite only gets files when the device answering at its address has the saved fingerprint
 - security: a sender without a client certificate (a browser on the "Receive via link" page) never counts as a favorite for Quick Save and is not added to the device list
@@ -17,7 +26,7 @@ the signaling server are upstream's.
 - fix(core): cancelling a session (by the receiving app or the sender) stops uploads that are still streaming; before, the file kept being written to the end
 - fix(core): list the addresses of physical network interfaces before those of Docker, VM bridges and VPNs, so the shown address and hashtag are the reachable ones
 - breaking: the Flutter app (Android, iOS, macOS, Windows and the former Linux build) is not part of this repository
-- breaking: the desktop app is English only for now
+- breaking: the desktop app has no Theme and Color settings (it follows the GTK theme)
 - breaking(core): removed the internal `POST /api/localsend/v2/show` endpoint and the `internal_config` parameter of `start_with_port`; the desktop app brings its window to the front through D-Bus
 
 The entries below are the changelog of upstream LocalSend.

@@ -134,83 +134,21 @@ impl SpeedMeter {
     }
 }
 
-const ADJECTIVES: [&str; 38] = [
-    "Adorable",
-    "Beautiful",
-    "Big",
-    "Bright",
-    "Clean",
-    "Clever",
-    "Cool",
-    "Cute",
-    "Cunning",
-    "Determined",
-    "Energetic",
-    "Efficient",
-    "Fantastic",
-    "Fast",
-    "Fine",
-    "Fresh",
-    "Good",
-    "Gorgeous",
-    "Great",
-    "Handsome",
-    "Hot",
-    "Kind",
-    "Lovely",
-    "Mystic",
-    "Neat",
-    "Nice",
-    "Patient",
-    "Pretty",
-    "Powerful",
-    "Rich",
-    "Secret",
-    "Smart",
-    "Solid",
-    "Special",
-    "Strategic",
-    "Strong",
-    "Tidy",
-    "Wise",
-];
-
-const FRUITS: [&str; 26] = [
-    "Apple",
-    "Avocado",
-    "Banana",
-    "Blackberry",
-    "Blueberry",
-    "Broccoli",
-    "Carrot",
-    "Cherry",
-    "Coconut",
-    "Grape",
-    "Lemon",
-    "Lettuce",
-    "Mango",
-    "Melon",
-    "Mushroom",
-    "Onion",
-    "Orange",
-    "Papaya",
-    "Peach",
-    "Pear",
-    "Pineapple",
-    "Potato",
-    "Pumpkin",
-    "Raspberry",
-    "Strawberry",
-    "Tomato",
-];
-
 /// A random device name like "Cute Tomato", the way the other LocalSend
-/// apps name a new installation.
+/// apps name a new installation, in the app's language.
 pub fn random_alias() -> String {
+    let adjectives = crate::i18n::tr_list("aliasGenerator.adjectives");
+    let fruits = crate::i18n::tr_list("aliasGenerator.fruits");
+    if adjectives.is_empty() || fruits.is_empty() {
+        return "LocalSend".to_string();
+    }
     let bytes = uuid::Uuid::new_v4().into_bytes();
-    let adjective = ADJECTIVES[usize::from(bytes[0]) % ADJECTIVES.len()];
-    let fruit = FRUITS[usize::from(bytes[1]) % FRUITS.len()];
-    format!("{adjective} {fruit}")
+    let adjective = &adjectives[usize::from(bytes[0]) % adjectives.len()];
+    let fruit = &fruits[usize::from(bytes[1]) % fruits.len()];
+    crate::i18n::tr_args(
+        "aliasGenerator.combination",
+        &[("adjective", adjective), ("fruit", fruit)],
+    )
 }
 
 /// The system host name, without a `.local` suffix.
@@ -300,5 +238,97 @@ mod tests {
     fn hashtags_ipv4_only() {
         assert_eq!(hashtag("192.168.1.42").as_deref(), Some("#42"));
         assert_eq!(hashtag("fe80::1%3"), None);
+    }
+}
+
+pub fn protocol_name(protocol: localsend::model::discovery::ProtocolType) -> &'static str {
+    match protocol {
+        localsend::model::discovery::ProtocolType::Https => "HTTPS",
+        localsend::model::discovery::ProtocolType::Http => "HTTP",
+    }
+}
+
+/// The time of day of a Unix timestamp, in the local time zone.
+pub fn format_time(unix: i64) -> String {
+    gtk::glib::DateTime::from_unix_local(unix)
+        .and_then(|time| time.format("%H:%M:%S"))
+        .map(|text| text.to_string())
+        .unwrap_or_default()
+}
+
+pub fn unix_seconds(time: std::time::SystemTime) -> i64 {
+    time.duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// What two devices compare to verify each other, the way the other
+/// LocalSend apps compute it: both fingerprints sorted and joined (the
+/// text), and the first 128 bits of its SHA-256 as 16 digits in the base of
+/// the icon alphabet.
+pub fn verification(own: &str, peer: &str, alphabet: usize) -> (String, Vec<usize>) {
+    let mut fingerprints = [own, peer];
+    fingerprints.sort_unstable();
+    let combined = fingerprints.concat();
+    let digest = localsend::crypto::hash::sha256(combined.as_bytes());
+    let mut value = digest
+        .iter()
+        .take(16)
+        .fold(0u128, |value, byte| (value << 8) | u128::from(*byte));
+    let base = alphabet.max(2) as u128;
+    let length = (128.0 * 2f64.ln() / (base as f64).ln()).ceil() as usize;
+    let mut digits = vec![0; length];
+    for digit in digits.iter_mut().rev() {
+        *digit = (value % base) as usize;
+        value /= base;
+    }
+    (combined, digits)
+}
+
+/// `name` with its base name replaced, keeping the folder and the extension:
+/// `photos/a.jpg` with `7` is `photos/7.jpg`.
+pub fn with_base_name(name: &str, base: &str) -> String {
+    let (folder, file) = match name.rfind('/') {
+        Some(at) => name.split_at(at + 1),
+        None => ("", name),
+    };
+    let extension = match file.rfind('.') {
+        Some(at) if at > 0 => &file[at..],
+        _ => "",
+    };
+    format!("{folder}{base}{extension}")
+}
+
+/// The last component of a file name the sender gave (it may be a path).
+pub fn base_name(name: &str) -> &str {
+    name.rsplit('/').next().unwrap_or(name)
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    /// The values of an independent implementation of the upstream app's
+    /// `fingerprintToIcons` (SHA-256, the first 128 bits in base 260).
+    #[test]
+    fn verification_matches_the_other_apps() {
+        let (own, peer) = ("A".repeat(64), "B".repeat(64));
+        let expected = vec![
+            79, 192, 52, 147, 59, 43, 210, 221, 172, 249, 17, 13, 130, 110, 134, 165,
+        ];
+        let (combined, digits) = verification(&own, &peer, 260);
+        assert_eq!(combined, format!("{own}{peer}"));
+        assert_eq!(digits, expected);
+        // Both sides compute the same, whoever is "own".
+        assert_eq!(verification(&peer, &own, 260).1, expected);
+    }
+
+    #[test]
+    fn base_names_keep_folder_and_extension() {
+        assert_eq!(with_base_name("photos/a.jpg", "7"), "photos/7.jpg");
+        assert_eq!(with_base_name("a.tar.gz", "x"), "x.gz");
+        assert_eq!(with_base_name(".hidden", "x"), "x");
+        assert_eq!(with_base_name("plain", "x"), "x");
+        assert_eq!(base_name("a/b/c.txt"), "c.txt");
     }
 }

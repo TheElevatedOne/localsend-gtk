@@ -4,6 +4,7 @@
 use super::widgets::{self, label_with};
 use super::{App, Page, ServerState};
 use crate::config::QuickSave;
+use crate::i18n::tr;
 use gtk::prelude::*;
 use std::rc::Weak;
 
@@ -23,7 +24,10 @@ impl ReceivePage {
 
         let top = widgets::hbox(6);
         top.append(&widgets::spacer());
-        let history = widgets::icon_button("document-open-recent-symbolic", "History");
+        let history = widgets::icon_button(
+            "document-open-recent-symbolic",
+            &tr("receiveHistoryPage.title"),
+        );
         history.connect_clicked({
             let app = app.clone();
             move |_| {
@@ -62,7 +66,7 @@ impl ReceivePage {
         let status = label_with("", &["caption"]);
         status.set_xalign(0.5);
         status_row.append(&status);
-        let retry = gtk::Button::with_label("Restart");
+        let retry = gtk::Button::with_label(&tr("general.restart"));
         retry.connect_clicked({
             let app = app.clone();
             move |_| {
@@ -74,7 +78,7 @@ impl ReceivePage {
         status_row.append(&retry);
         center.append(&status_row);
 
-        let quick_label = label_with("Quick Save", &["section-title"]);
+        let quick_label = label_with(&tr("general.quickSave"), &["section-title"]);
         quick_label.set_xalign(0.5);
         quick_label.set_margin_top(24);
         center.append(&quick_label);
@@ -83,11 +87,11 @@ impl ReceivePage {
         quick_row.set_halign(gtk::Align::Center);
         let mut quick_save: Vec<(QuickSave, gtk::ToggleButton)> = Vec::new();
         for (mode, text) in [
-            (QuickSave::Off, "Off"),
-            (QuickSave::Favorites, "Favorites"),
-            (QuickSave::On, "On"),
+            (QuickSave::Off, tr("receiveTab.quickSave.off")),
+            (QuickSave::Favorites, tr("receiveTab.quickSave.favorites")),
+            (QuickSave::On, tr("receiveTab.quickSave.on")),
         ] {
-            let button = gtk::ToggleButton::with_label(text);
+            let button = gtk::ToggleButton::with_label(&text);
             button.set_size_request(96, -1);
             if let Some((_, first)) = quick_save.first() {
                 button.set_group(Some(first));
@@ -101,24 +105,7 @@ impl ReceivePage {
                     let Some(app) = app.upgrade() else {
                         return;
                     };
-                    if app.settings.borrow().quick_save == mode {
-                        return;
-                    }
-                    app.update_settings(|settings| settings.quick_save = mode);
-                    app.settings_page.refresh(&app);
-                    match mode {
-                        QuickSave::On => widgets::message(
-                            app.window.upcast_ref(),
-                            "Quick Save",
-                            "File requests are now accepted automatically. Be aware that everyone on the local network can send you files.",
-                        ),
-                        QuickSave::Favorites => widgets::message(
-                            app.window.upcast_ref(),
-                            "Quick Save for \"Favorites\"",
-                            "File requests are now accepted automatically from devices in your favorites list.",
-                        ),
-                        QuickSave::Off => {}
-                    }
+                    app.set_quick_save(mode);
                 }
             });
             quick_row.append(&button);
@@ -126,10 +113,9 @@ impl ReceivePage {
         }
         center.append(&quick_row);
 
-        let link = widgets::text_button("insert-link-symbolic", "Receive via link");
+        let link = widgets::text_button("insert-link-symbolic", &tr("receiveTab.link"));
         link.set_halign(gtk::Align::Center);
         link.set_margin_top(18);
-        link.set_tooltip_text(Some("Let browsers upload files to this device"));
         link.connect_clicked({
             let app = app.clone();
             move |_| {
@@ -191,28 +177,25 @@ impl ReceivePage {
                     text.push('\n');
                 }
                 text.push_str(&match ips.is_empty() {
-                    true => "No network".to_string(),
+                    true => tr("general.offline"),
                     false => ips.join("\n"),
                 });
-                let protocol = if https {
-                    "HTTPS"
-                } else {
-                    "HTTP, encryption off"
-                };
-                (text, format!("Port {port} · {protocol}"), false)
+                let protocol = if https { "HTTPS" } else { "HTTP" };
+                let port_label = tr("receiveTab.infoBox.port");
+                (text, format!("{port_label} {port} · {protocol}"), false)
             }
-            ServerState::Starting => (String::new(), "Starting server…".to_string(), false),
-            ServerState::Failed(error) => (String::new(), format!("Server error: {error}"), true),
-            ServerState::Stopped if app.offline => (
-                "192.168.1.42".to_string(),
-                "Port 53317 · HTTPS".to_string(),
-                false,
-            ),
-            ServerState::Stopped => (
+            ServerState::Starting => (String::new(), tr("webSharePage.loading"), false),
+            ServerState::Failed(error) => (
                 String::new(),
-                "Server stopped. You cannot receive files.".to_string(),
+                format!("{}: {error}", tr("general.error")),
                 true,
             ),
+            ServerState::Stopped if app.offline => (
+                "192.168.1.42".to_string(),
+                format!("{} 53317 · HTTPS", tr("receiveTab.infoBox.port")),
+                false,
+            ),
+            ServerState::Stopped => (String::new(), tr("general.offline"), true),
         };
         self.addresses.set_text(&addresses);
         self.addresses.set_visible(!addresses.is_empty());

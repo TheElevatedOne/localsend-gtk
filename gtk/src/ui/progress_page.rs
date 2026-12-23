@@ -3,9 +3,10 @@
 use super::App;
 use super::transfer::{Direction, FileState, Phase};
 use super::widgets::{self, label, label_with};
+use crate::i18n::{tr, tr_args};
 use crate::util;
 use gtk::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Weak;
 use std::time::Instant;
 
@@ -13,6 +14,7 @@ struct FileRow {
     status: gtk::Label,
     progress: gtk::ProgressBar,
     open: gtk::Button,
+    error: gtk::Button,
 }
 
 pub struct ProgressPage {
@@ -25,6 +27,9 @@ pub struct ProgressPage {
     total_title: gtk::Label,
     total: gtk::ProgressBar,
     stats: gtk::Label,
+    /// Whether the counters below the total progress are shown.
+    advanced: Cell<bool>,
+    advanced_button: gtk::Button,
     cancel: gtk::Button,
     done: gtk::Button,
     open_folder: gtk::Button,
@@ -34,7 +39,7 @@ impl ProgressPage {
     pub fn new(app: &Weak<App>) -> Self {
         let root = widgets::vbox(8);
         root.add_css_class("page");
-        let (header, back, title) = widgets::page_header("Sending files");
+        let (header, back, title) = widgets::page_header(&tr("progressPage.titleSending"));
         back.connect_clicked({
             let app = app.clone();
             move |_| {
@@ -56,20 +61,35 @@ impl ProgressPage {
         scrolled.set_margin_top(6);
         root.append(&scrolled);
 
-        let total_title = label_with("Total progress", &["section-title"]);
+        let total_title = label_with("", &["section-title"]);
         root.append(&total_title);
         let total = gtk::ProgressBar::new();
         root.append(&total);
         let stats = label_with("", &["dim-label"]);
+        stats.set_visible(false);
         root.append(&stats);
 
         let buttons = widgets::hbox(8);
         buttons.set_halign(gtk::Align::End);
         buttons.set_margin_top(6);
-        let open_folder = widgets::text_button("folder-open-symbolic", "Open folder");
-        let cancel = widgets::text_button("process-stop-symbolic", "Cancel");
+        let advanced_button = widgets::text_button("view-more-symbolic", &tr("general.advanced"));
+        advanced_button.connect_clicked({
+            let app = app.clone();
+            move |_| {
+                if let Some(app) = app.upgrade() {
+                    let ui = app.ui();
+                    let page = &ui.progress_page;
+                    page.advanced.set(!page.advanced.get());
+                    page.refresh(&app);
+                }
+            }
+        });
+        buttons.append(&advanced_button);
+        let open_folder =
+            widgets::text_button("folder-open-symbolic", &tr("receiveHistoryPage.openFolder"));
+        let cancel = widgets::text_button("process-stop-symbolic", &tr("general.cancel"));
         cancel.add_css_class("destructive-action");
-        let done = widgets::text_button("object-select-symbolic", "Done");
+        let done = widgets::text_button("object-select-symbolic", &tr("general.done"));
         done.add_css_class("suggested-action");
         buttons.append(&open_folder);
         buttons.append(&cancel);
@@ -80,7 +100,11 @@ impl ProgressPage {
             let app = app.clone();
             move |_| {
                 if let Some(app) = app.upgrade() {
-                    let dir = app.settings.borrow().destination_dir();
+                    let chosen = app
+                        .shown_transfer
+                        .get()
+                        .and_then(|id| app.transfers.borrow().get(&id)?.destination.clone());
+                    let dir = chosen.unwrap_or_else(|| app.settings.borrow().destination_dir());
                     app.open_uri(&gtk::gio::File::for_path(dir).uri());
                 }
             }
@@ -97,9 +121,9 @@ impl ProgressPage {
                 let weak = app.weak();
                 widgets::confirm(
                     app.window.upcast_ref(),
-                    "Cancel files transfer",
-                    "Do you really want to cancel the files transfer?",
-                    "Cancel transfer",
+                    &tr("dialogs.cancelSession.title"),
+                    &tr("dialogs.cancelSession.content"),
+                    &tr("general.confirm"),
                     move || {
                         let Some(app) = weak.upgrade() else {
                             return;
@@ -135,6 +159,8 @@ impl ProgressPage {
             total_title,
             total,
             stats,
+            advanced: Cell::new(false),
+            advanced_button,
             cancel,
             done,
             open_folder,
@@ -165,7 +191,10 @@ impl ProgressPage {
                 status.set_ellipsize(gtk::pango::EllipsizeMode::End);
                 status.set_max_width_chars(30);
                 line.append(&status);
-                let open = widgets::icon_button("document-open-symbolic", "Open file");
+                let open = widgets::icon_button(
+                    "document-open-symbolic",
+                    &tr("receiveHistoryPage.entryActions.open"),
+                );
                 open.add_css_class("flat");
                 open.set_visible(false);
                 open.connect_clicked({
@@ -187,6 +216,36 @@ impl ProgressPage {
                     }
                 });
                 line.append(&open);
+                // The whole error: the status only has room for its start.
+                let error = widgets::icon_button(
+                    "dialog-information-symbolic",
+                    &tr("dialogs.errorDialog.title"),
+                );
+                error.add_css_class("flat");
+                error.set_visible(false);
+                error.connect_clicked({
+                    let app = app.weak();
+                    let id = transfer.id;
+                    move |_| {
+                        let Some(app) = app.upgrade() else {
+                            return;
+                        };
+                        let state = app
+                            .transfers
+                            .borrow()
+                            .get(&id)
+                            .and_then(|transfer| transfer.files.get(index))
+                            .map(|file| file.state.clone());
+                        if let Some(FileState::Failed(reason)) = state {
+                            widgets::message(
+                                app.window.upcast_ref(),
+                                &tr("dialogs.errorDialog.title"),
+                                &reason,
+                            );
+                        }
+                    }
+                });
+                line.append(&error);
                 row.append(&line);
                 let progress = gtk::ProgressBar::new();
                 progress.set_visible(false);
@@ -196,6 +255,7 @@ impl ProgressPage {
                     status,
                     progress,
                     open,
+                    error,
                 });
             }
         }
@@ -211,7 +271,7 @@ impl ProgressPage {
             .get()
             .and_then(|id| transfers.get_mut(&id))
         else {
-            self.title.set_text("Transfer");
+            self.title.set_text(&tr("progressPage.titleSending"));
             self.peer.set_text("");
             self.phase.set_text("");
             self.cancel.set_visible(false);
@@ -226,20 +286,16 @@ impl ProgressPage {
             self.rebuild(app);
             return;
         }
-        self.title.set_text(match transfer.direction {
-            Direction::Send => "Sending files",
-            Direction::Receive => "Receiving files",
+        self.title.set_text(&match transfer.direction {
+            Direction::Send => tr("progressPage.titleSending"),
+            Direction::Receive => tr("progressPage.titleReceiving"),
         });
-        self.peer.set_text(&match transfer.direction {
-            Direction::Send => format!("To {}", transfer.peer_alias),
-            Direction::Receive => format!("From {}", transfer.peer_alias),
-        });
+        self.peer.set_text(&transfer.peer_alias);
         let phase = match &transfer.phase {
             Phase::Preparing(text) => text.clone(),
-            Phase::Waiting => "Waiting for response…".to_string(),
+            Phase::Waiting => tr("sendPage.waiting"),
             Phase::Running => String::new(),
-            Phase::Finished if transfer.is_message => "Message sent".to_string(),
-            Phase::Finished => "Finished".to_string(),
+            Phase::Finished => tr("general.finished"),
             Phase::Ended(reason) => reason.clone(),
         };
         self.phase.set_text(&phase);
@@ -252,15 +308,15 @@ impl ProgressPage {
 
         for (file, row) in transfer.files.iter().zip(rows.iter()) {
             let (status, progress) = match &file.state {
-                FileState::Queued => ("Queue".to_string(), None),
+                FileState::Queued => (tr("general.queue"), None),
                 FileState::Running => {
                     let fraction = file.done_bytes() as f64 / file.size.max(1) as f64;
                     (format!("{:.0} %", fraction * 100.0), Some(fraction))
                 }
-                FileState::Done => ("Done".to_string(), None),
-                FileState::Skipped => ("Skipped".to_string(), None),
-                FileState::Canceled => ("Canceled".to_string(), None),
-                FileState::Failed(error) => (format!("Error: {error}"), None),
+                FileState::Done => (tr("general.done"), None),
+                FileState::Skipped => (tr("general.skipped"), None),
+                FileState::Canceled => (tr("gtk.progress.canceled"), None),
+                FileState::Failed(error) => (format!("{}: {error}", tr("general.error")), None),
             };
             row.status.set_text(&status);
             row.status.set_tooltip_text(Some(&status));
@@ -275,16 +331,14 @@ impl ProgressPage {
             }
             row.open
                 .set_visible(file.state == FileState::Done && file.path.is_some());
+            row.error
+                .set_visible(matches!(file.state, FileState::Failed(_)));
         }
 
         let total = transfer.total_bytes();
         let done = transfer.done_bytes();
         let end = transfer.ended.unwrap_or_else(Instant::now);
         let elapsed = end.duration_since(transfer.started);
-        self.total_title.set_text(&format!(
-            "Total progress ({})",
-            util::format_duration(elapsed)
-        ));
         self.total.set_fraction(if total == 0 {
             if transfer.phase == Phase::Finished {
                 1.0
@@ -294,28 +348,52 @@ impl ProgressPage {
         } else {
             done as f64 / total as f64
         });
-        let mut stats = format!(
-            "Files: {} / {}    Size: {} / {}",
-            transfer.finished_files(),
-            transfer.counted_files(),
-            util::format_bytes(done),
-            util::format_bytes(total)
-        );
+        let mut stats = vec![
+            tr_args(
+                "progressPage.total.count",
+                &[
+                    ("curr", &transfer.finished_files().to_string()),
+                    ("n", &transfer.counted_files().to_string()),
+                ],
+            ),
+            tr_args(
+                "progressPage.total.size",
+                &[
+                    ("curr", &util::format_bytes(done)),
+                    ("n", &util::format_bytes(total)),
+                ],
+            ),
+        ];
+        // While it runs, the title counts down; afterwards it tells how long
+        // the transfer took.
+        let mut time = elapsed;
         if transfer.phase == Phase::Running {
             let speed = transfer.speed.update(done);
-            stats.push_str(&format!(
-                "    Speed: {}/s",
-                util::format_bytes(speed as u64)
+            stats.push(tr_args(
+                "progressPage.total.speed",
+                &[("speed", &util::format_bytes(speed as u64))],
             ));
             if speed > 1.0 && total > done {
-                let remaining = std::time::Duration::from_secs_f64((total - done) as f64 / speed);
-                stats.push_str(&format!(
-                    "    Remaining: {}",
-                    util::format_duration(remaining)
-                ));
+                time = std::time::Duration::from_secs_f64((total - done) as f64 / speed);
             }
         }
-        self.stats.set_text(&stats);
+        self.total_title.set_text(&tr_args(
+            "progressPage.total.title.sending",
+            &[("time", &util::format_duration(time))],
+        ));
+        self.stats.set_text(&stats.join("    "));
+        self.stats.set_visible(self.advanced.get());
+        if let Some(text) = self
+            .advanced_button
+            .child()
+            .and_then(|content| content.last_child())
+            .and_downcast::<gtk::Label>()
+        {
+            text.set_text(&match self.advanced.get() {
+                true => tr("general.hide"),
+                false => tr("general.advanced"),
+            });
+        }
 
         let active = transfer.is_active();
         self.cancel.set_visible(active);

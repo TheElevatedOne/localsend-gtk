@@ -10,6 +10,8 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub const DEFAULT_WINDOW_SIZE: (i32, i32) = (940, 680);
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QuickSave {
@@ -108,6 +110,18 @@ pub struct Settings {
     pub show_tray_icon: bool,
     /// Closing the window hides it to the tray instead of quitting.
     pub minimize_to_tray: bool,
+
+    /// Language code of `i18n::LOCALES`; none means the system's language.
+    pub locale: Option<String>,
+    /// Show the settings most people never change.
+    pub advanced: bool,
+    /// Open the window with the size it had when it was closed.
+    pub save_window_size: bool,
+    pub window_width: i32,
+    pub window_height: i32,
+    pub window_maximized: bool,
+    /// The version that last showed its "What's new"; empty on a first start.
+    pub last_version: String,
 }
 
 impl Default for Settings {
@@ -123,7 +137,8 @@ impl Default for Settings {
             network_blacklist: Vec::new(),
             discovery_timeout_ms: 500,
             destination: None,
-            quick_save: QuickSave::Off,
+            // Like the other LocalSend apps since 1.18.
+            quick_save: QuickSave::Favorites,
             receive_pin: String::new(),
             auto_finish: false,
             save_to_history: true,
@@ -134,6 +149,13 @@ impl Default for Settings {
             receive_via_link_auto_accept: false,
             show_tray_icon: true,
             minimize_to_tray: false,
+            locale: None,
+            advanced: false,
+            save_window_size: true,
+            window_width: DEFAULT_WINDOW_SIZE.0,
+            window_height: DEFAULT_WINDOW_SIZE.1,
+            window_maximized: false,
+            last_version: String::new(),
         }
     }
 }

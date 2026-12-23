@@ -4,6 +4,7 @@ _arguments -s \
     '(- *)'{-h,--help}'[show the help]' \
     '(- *)--version[print the version]' \
     '--hidden[start in the tray, without showing the window]' \
+    '(-v --verbose)'{-v,--verbose}'[log more to the standard error]' \
     '(- *)--self-test[build the whole UI without showing it and exit]' \
-    '(- *)--screenshot[render a page with sample data to a PNG file]:page:(receive send settings history request progress web about):PNG file:_files -g "*.png"' \
+    '(- *)--screenshot[render a page with sample data to a PNG file]:page:(receive send settings settings-general settings-receive settings-send settings-network settings-other interfaces history request options progress web about changelog device verify troubleshoot debug logs):PNG file:_files -g "*.png"' \
     '*:file to send:_files'
